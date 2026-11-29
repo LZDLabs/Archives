@@ -23,6 +23,7 @@ const logger = P({ level: process.env.BAILEYS_LOG_LEVEL || 'warn' });
 const logEveryMessage = process.env.LOG_MESSAGES === '1';
 let commands = new Map();
 let restartTimer = null;
+let reconnectAttempts = 0;
 const separator = '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━';
 function logInfo(title, details = []) { console.log(`\n${separator}`); console.log(title); for (const detail of details) console.log(detail); console.log(separator); }
 function logError(title, details = []) { console.error(`\n${separator}`); console.error(title); for (const detail of details) console.error(detail); console.error(separator); }
@@ -191,13 +192,16 @@ async function startBot() {
   sock.ev.on('creds.update', saveCreds);
   const pairingPhone = normalizePhone(config.connection.pairingPhone);
   let pairingRequested = false;
+  let connectionClosed = false;
 
   async function requestPairingIfNeeded() {
-    if (state.creds.registered || !pairingPhone || pairingRequested) return;
+    if (state.creds.registered || !pairingPhone || pairingRequested || connectionClosed) return;
     pairingRequested = true;
     try {
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      const code = await sock.requestPairingCode(pairingPhone);
+      // O evento "connecting" já indica que o socket foi iniciado. Não atrasar
+      // a solicitação: em conexões instáveis o socket pode fechar antes do timer.
+      const code = await withTimeout(sock.requestPairingCode(pairingPhone), 20000, 'Solicitação do pairing code');
+      if (connectionClosed) return;
       logInfo('🔐 TOGI BOT — PAIRING CODE', [
         `📱 Número: +${pairingPhone}`,
         `🔑 Código: ${code}`,
@@ -214,23 +218,29 @@ async function startBot() {
   // Solicita o código somente quando o socket já iniciou a conexão.
   // Pedir antes do evento "connecting" pode gerar um código rejeitado pelo WhatsApp.
   sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
-    if (!state.creds.registered && pairingPhone && !pairingRequested &&
+    if (!state.creds.registered && pairingPhone && !pairingRequested && !connectionClosed &&
         (connection === 'connecting' || Boolean(qr))) {
       void requestPairingIfNeeded();
     }
-    if (connection === 'open') { logInfo('🟢 TOGI CONECTADO', [`🤖 ${config.bot.name}`, `📦 ${commands.size} comandos disponíveis`]); if (!scheduleTimer) { scheduleTimer = setInterval(() => processGroupSchedules(sock), 60000); scheduleTimer.unref?.(); processGroupSchedules(sock).catch(() => {}); } }
+    if (connection === 'open') { reconnectAttempts = 0; logInfo('🟢 TOGI CONECTADO', [`🤖 ${config.bot.name}`, `📦 ${commands.size} comandos disponíveis`]); if (!scheduleTimer) { scheduleTimer = setInterval(() => processGroupSchedules(sock), 60000); scheduleTimer.unref?.(); processGroupSchedules(sock).catch(() => {}); } }
     if (connection === 'close') {
+      connectionClosed = true;
       if (scheduleTimer) { clearInterval(scheduleTimer); scheduleTimer = null; }
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const loggedOut = statusCode === DisconnectReason.loggedOut;
       logError('🔌 CONEXÃO ENCERRADA', [
         `📡 Código: ${statusCode ?? 'desconhecido'}`,
+        `📄 Motivo: ${lastDisconnect?.error?.message || 'não informado'}`,
         `🔁 Reinício limpo: ${loggedOut ? 'NÃO — sessão precisa parear' : 'SIM'}`
       ]);
 
       // Reinicia o socket dentro do mesmo processo. O bootstrap mantém o lock
       // da instância; não dependemos de um watchdog externo.
       if (restartTimer) return;
+      // Backoff progressivo evita reinícios em loop durante instabilidade de rede.
+      const reconnectDelay = loggedOut ? 1500 : Math.min(60000, 5000 * (2 ** Math.min(reconnectAttempts, 4)));
+      if (!loggedOut) reconnectAttempts += 1;
+      logInfo('⏳ NOVA TENTATIVA DE CONEXÃO', [`🔁 Tentando novamente em ${Math.ceil(reconnectDelay / 1000)}s.`]);
       restartTimer = setTimeout(async () => {
         restartTimer = null;
         try {
@@ -254,7 +264,7 @@ async function startBot() {
           }, 5000);
           // Não usar unref: o processo precisa permanecer vivo até a reconexão.
         }
-      }, loggedOut ? 1500 : 1200);
+      }, reconnectDelay);
       // Não usar unref: o processo precisa permanecer vivo até a reconexão.
     }
   });

@@ -178,6 +178,10 @@ async function downloadWithYtDlp(videoUrl, tempDir) {
     args.push('--cookies', copy);
   }
   if (process.env.YOUTUBE_PROXY) args.push('--proxy', process.env.YOUTUBE_PROXY);
+  // Opções extras do yt-dlp, separadas por espaço. Ex.:
+  // YTDLP_EXTRA_ARGS=--extractor-args youtube:player_client=tv
+  const extra = String(process.env.YTDLP_EXTRA_ARGS || '').trim();
+  if (extra) args.push(...extra.split(/\s+/));
   args.push(videoUrl);
 
   await new Promise((resolve, reject) => {

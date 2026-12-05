@@ -166,7 +166,11 @@ async function downloadWithYtDlp(videoUrl, tempDir) {
     '--no-playlist', '--no-warnings', '--no-progress', '--no-part',
     '--socket-timeout', '20',
     '--js-runtimes', `node:${process.execPath}`,
-    '-f', 'bestaudio/best',
+    // Prefere só o áudio. Alguns clientes (ex.: web_safari) só oferecem vídeo
+    // com áudio junto; aí pega a MENOR resolução (o áudio é o mesmo) em vez do
+    // vídeo em alta, que deixava o download ~20x maior e mais lento.
+    '-f', process.env.YTDLP_FORMAT || 'bestaudio/best[height<=240]/worst[acodec!=none]/best',
+    '--concurrent-fragments', '4',
     '-o', path.join(tempDir, 'audio.%(ext)s')
   ];
   const cookies = cookiesFile();

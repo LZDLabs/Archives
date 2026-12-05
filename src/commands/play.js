@@ -70,6 +70,7 @@ export default {
     let audio = null;
     let lastError = null;
     let youtubeError = null;
+    let fallbackError = null;
     // O bot encerra qualquer comando após 90s. Reserva tempo para a fonte
     // alternativa e para o envio em vez de gastar tudo tentando o YouTube.
     const startedAt = Date.now();
@@ -124,6 +125,7 @@ export default {
         }
       } catch (error) {
         lastError = error;
+        fallbackError = error;
         console.warn('[TOGI MUSIC FALLBACK] Fontes licenciadas também falharam:', error?.message || error);
       }
     }
@@ -133,7 +135,7 @@ export default {
       const short = error => String(error?.message || error || '').replace(/\s+/g, ' ').trim().slice(0, 200);
       const reasons = [];
       if (youtubeError) reasons.push(`▶️ YouTube: ${short(youtubeError)}`);
-      if (lastError && lastError !== youtubeError) reasons.push(`📀 Fonte alternativa: ${short(lastError)}`);
+      reasons.push(`📀 Fonte alternativa: ${fallbackError ? short(fallbackError) : 'nenhuma música livre encontrada com esse nome'}`);
       if (!reasons.length) reasons.push('nenhuma fonte retornou áudio');
       return reply(`❌ Não consegui preparar o áudio. Tente outra versão ou outro nome da música.\n\n🔧 Motivo:\n${reasons.join('\n')}`);
     }

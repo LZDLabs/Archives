@@ -4,6 +4,7 @@ import path from 'node:path';
 import YTdownload from '@hoangquyet/ytdown';
 import ffmpegPath from '../../../utils/ffmpeg.js';
 import { spawn } from 'node:child_process';
+import { existsSync, accessSync, constants as fsConstants } from 'node:fs';
 
 const MAX_AUDIO_BYTES = Number(process.env.MUSIC_MAX_BYTES || 20 * 1024 * 1024);
 const CACHE_DIR = path.resolve(process.env.MUSIC_CACHE_DIR || './data/music-cache');
@@ -134,34 +135,108 @@ export async function transcodeToMp3(inputPath, durationSeconds = 0) {
   }
 }
 
+// ───────────── yt-dlp (downloader principal) ─────────────
+// O YouTube bloqueia muitos servidores de datacenter ("Sign in to confirm
+// you're not a bot" / HTTP 403). O yt-dlp é atualizado com frequência e aceita
+// cookies de uma conta logada, que é o que normalmente resolve esse bloqueio.
+//   YTDLP_PATH       caminho do yt-dlp (padrão: procura no PATH)
+//   YOUTUBE_COOKIES  arquivo cookies.txt (padrão: ./data/youtube-cookies.txt)
+//   YOUTUBE_PROXY    proxy opcional, ex.: http://usuario:senha@host:porta
+const YTDLP_TIMEOUT_MS = Number(process.env.YTDLP_TIMEOUT_MS || 50000);
+
+function findYtDlp() {
+  const candidates = [process.env.YTDLP_PATH, ...String(process.env.PATH || '').split(path.delimiter).filter(Boolean).map(dir => path.join(dir, 'yt-dlp'))];
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    try { accessSync(candidate, fsConstants.X_OK); return candidate; } catch {}
+  }
+  return null;
+}
+
+function cookiesFile() {
+  const file = path.resolve(process.env.YOUTUBE_COOKIES || './data/youtube-cookies.txt');
+  return existsSync(file) ? file : null;
+}
+
+async function downloadWithYtDlp(videoUrl, tempDir) {
+  const bin = findYtDlp();
+  if (!bin) throw new Error('yt-dlp não instalado');
+
+  const args = [
+    '--no-playlist', '--no-warnings', '--no-progress', '--no-part',
+    '--socket-timeout', '20',
+    '--js-runtimes', `node:${process.execPath}`,
+    '-f', 'bestaudio/best',
+    '-o', path.join(tempDir, 'audio.%(ext)s')
+  ];
+  const cookies = cookiesFile();
+  if (cookies) {
+    // Cópia por download: o yt-dlp regrava o arquivo de cookies, e dois
+    // .play ao mesmo tempo poderiam corromper o original.
+    const copy = path.join(tempDir, 'cookies.txt');
+    await fs.copyFile(cookies, copy);
+    args.push('--cookies', copy);
+  }
+  if (process.env.YOUTUBE_PROXY) args.push('--proxy', process.env.YOUTUBE_PROXY);
+  args.push(videoUrl);
+
+  await new Promise((resolve, reject) => {
+    const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const errors = [];
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`yt-dlp excedeu ${Math.round(YTDLP_TIMEOUT_MS / 1000)}s`)); }, YTDLP_TIMEOUT_MS);
+    child.stderr.on('data', chunk => errors.push(chunk));
+    child.once('error', error => { clearTimeout(timer); reject(error); });
+    child.once('close', code => {
+      clearTimeout(timer);
+      if (code === 0) return resolve();
+      const text = Buffer.concat(errors).toString().split('\n').filter(line => /ERROR/i.test(line)).join(' ') || Buffer.concat(errors).toString();
+      reject(new Error(`yt-dlp: ${text.replace(/\s+/g, ' ').trim().slice(0, 300)}${cookies ? '' : ' (sem cookies do YouTube)'}`));
+    });
+  });
+
+  for (const name of await fs.readdir(tempDir)) {
+    if (!name.startsWith('audio.')) continue;
+    const file = path.join(tempDir, name);
+    const stat = await fs.stat(file).catch(() => null);
+    if (stat?.isFile() && stat.size > 0) return file;
+  }
+  throw new Error('yt-dlp não gerou um arquivo de áudio.');
+}
+
+// ───────────── ytdown (alternativa) ─────────────
+async function downloadWithYtdown(videoUrl, tempDir) {
+  // "output" é a PASTA de saída no ytdown (não o caminho do arquivo).
+  const outDir = path.join(tempDir, 'ytdown');
+  const result = await YTdownload.down(videoUrl, {
+    audioOnly: true,
+    output: outDir,
+    ffmpegPath: ffmpegPath || null
+  });
+
+  const candidates = [result?.path, result?.audioPath, result?.filePath].filter(Boolean);
+  for (const name of await fs.readdir(outDir).catch(() => [])) candidates.push(path.join(outDir, name));
+  for (const candidate of candidates) {
+    const stat = await fs.stat(candidate).catch(() => null);
+    if (stat?.isFile() && stat.size > 0) return candidate;
+  }
+  throw new Error('o downloader não gerou um arquivo de áudio utilizável');
+}
+
 async function downloadRawAudio(videoUrl) {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'togi-ytdown-'));
+  const errors = [];
 
-  try {
-    // "output" é a PASTA de saída no ytdown (não o caminho do arquivo).
-    // O arquivo gerado vem em result.path; antes o bot criava uma subpasta
-    // "audio" que nunca era apagada do /tmp.
-    const result = await YTdownload.down(videoUrl, {
-      audioOnly: true,
-      output: tempDir,
-      ffmpegPath: ffmpegPath || null
-    });
-
-    const candidates = [result?.path, result?.audioPath, result?.filePath].filter(Boolean);
-    for (const name of await fs.readdir(tempDir).catch(() => [])) candidates.push(path.join(tempDir, name));
-
-    for (const candidate of candidates) {
-      try {
-        const stat = await fs.stat(candidate);
-        if (stat.isFile() && stat.size > 0) return { inputPath: candidate, tempDir };
-      } catch {}
+  for (const [label, method] of [['yt-dlp', downloadWithYtDlp], ['ytdown', downloadWithYtdown]]) {
+    try {
+      return { inputPath: await method(videoUrl, tempDir), tempDir };
+    } catch (error) {
+      const message = String(error?.message || error);
+      errors.push(message.startsWith(label) ? message : `${label}: ${message}`);
     }
-
-    throw new Error('O downloader não gerou um arquivo de áudio utilizável.');
-  } catch (error) {
-    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-    throw new Error(`Falha no download do YouTube: ${error?.message || error}`);
   }
+
+  await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+  throw new Error(`Falha no download do YouTube — ${errors.join(' | ')}`);
 }
 
 export async function downloadYouTubeAudio(video) {

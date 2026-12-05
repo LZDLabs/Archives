@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import YTdownload from '@hoangquyet/ytdown';
-import ffmpegPath from 'ffmpeg-static';
+import ffmpegPath from '../../../utils/ffmpeg.js';
 import { spawn } from 'node:child_process';
 
 const MAX_AUDIO_BYTES = Number(process.env.MUSIC_MAX_BYTES || 20 * 1024 * 1024);
@@ -139,28 +139,24 @@ async function transcodeToMp3(inputPath) {
 
 async function downloadRawAudio(videoUrl) {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'togi-ytdown-'));
-  const inputPath = path.join(tempDir, 'audio');
 
   try {
+    // "output" é a PASTA de saída no ytdown (não o caminho do arquivo).
+    // O arquivo gerado vem em result.path; antes o bot criava uma subpasta
+    // "audio" que nunca era apagada do /tmp.
     const result = await YTdownload.down(videoUrl, {
       audioOnly: true,
-      output: inputPath
+      output: tempDir,
+      ffmpegPath: ffmpegPath || null
     });
 
-    const candidates = [
-      result?.path,
-      result?.filePath,
-      inputPath,
-      `${inputPath}.m4a`,
-      `${inputPath}.webm`,
-      `${inputPath}.mp3`,
-      `${inputPath}.opus`
-    ].filter(Boolean);
+    const candidates = [result?.path, result?.audioPath, result?.filePath].filter(Boolean);
+    for (const name of await fs.readdir(tempDir).catch(() => [])) candidates.push(path.join(tempDir, name));
 
     for (const candidate of candidates) {
       try {
         const stat = await fs.stat(candidate);
-        if (stat.isFile() && stat.size > 0) return candidate;
+        if (stat.isFile() && stat.size > 0) return { inputPath: candidate, tempDir };
       } catch {}
     }
 
@@ -187,8 +183,7 @@ export async function downloadYouTubeAudio(video) {
   }
 
   const videoUrl = resolveVideoUrl(video);
-  const inputPath = await downloadRawAudio(videoUrl);
-  const tempDir = path.dirname(inputPath);
+  const { inputPath, tempDir } = await downloadRawAudio(videoUrl);
 
   try {
     const buffer = await transcodeToMp3(inputPath);

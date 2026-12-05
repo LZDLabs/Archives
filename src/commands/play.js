@@ -69,8 +69,16 @@ export default {
     let track = null;
     let audio = null;
     let lastError = null;
+    // O bot encerra qualquer comando após 90s. Reserva tempo para a fonte
+    // alternativa e para o envio em vez de gastar tudo tentando o YouTube.
+    const startedAt = Date.now();
+    const youtubeBudgetMs = Number(process.env.MUSIC_YOUTUBE_BUDGET_MS || 55000);
 
     for (const candidate of candidates) {
+      if (Date.now() - startedAt > youtubeBudgetMs) {
+        console.warn('[TOGI MUSIC FALLBACK] Tempo do YouTube esgotado; pulando os demais resultados.');
+        break;
+      }
       try {
         const candidateTrack = {
           ...candidate,
@@ -120,7 +128,8 @@ export default {
 
     if (!identified || !track || !audio) {
       console.error('[TOGI MUSIC DOWNLOAD] Todas as fontes falharam:', lastError);
-      return reply('❌ Não consegui preparar o áudio. Tente outra versão ou outro nome da música.');
+      const reason = String(lastError?.message || 'nenhuma fonte retornou áudio').replace(/\s+/g, ' ').slice(0, 200);
+      return reply(`❌ Não consegui preparar o áudio. Tente outra versão ou outro nome da música.\n\n🔧 Motivo: ${reason}`);
     }
 
     const player = [

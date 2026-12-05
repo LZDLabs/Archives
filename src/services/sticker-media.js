@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import ffmpegPath from 'ffmpeg-static';
+import ffmpegPath from '../utils/ffmpeg.js';
 import sharp from 'sharp';
 
 const execFileAsync = promisify(execFile);

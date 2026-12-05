@@ -186,7 +186,17 @@ async function startBot() {
   // Carrega os comandos só uma vez. Recarregar a cada reconexão duplicava os
   // módulos na memória e zerava jogos/sessões em andamento.
   if (!commands.size) commands = await loadCommands();
-  const { state, saveCreds } = await useMultiFileAuthState(config.connection.authDir);
+  let { state, saveCreds } = await useMultiFileAuthState(config.connection.authDir);
+  // Pareamento que ficou pela metade: o código foi pedido (o Baileys grava
+  // creds.me nesse momento), mas nunca foi confirmado no celular. Com creds.me
+  // preenchido o Baileys tenta LOGIN em vez de PAREAMENTO e o WhatsApp responde
+  // 401 "Connection Failure" sem nunca gerar um código novo. Limpa e recomeça.
+  if (!state.creds.registered && state.creds.me && !state.creds.account) {
+    logInfo('🧹 PAREAMENTO INCOMPLETO DESCARTADO', ['🔑 Um código novo será gerado.']);
+    await fs.rm(config.connection.authDir, { recursive: true, force: true });
+    await fs.mkdir(config.connection.authDir, { recursive: true });
+    ({ state, saveCreds } = await useMultiFileAuthState(config.connection.authDir));
+  }
   const { version } = await fetchLatestBaileysVersion();
   const messageCache = new Map();
   const mutedFloodState = new Map();
@@ -201,8 +211,8 @@ async function startBot() {
     if (state.creds.registered || !pairingPhone || pairingRequested || connectionClosed) return;
     pairingRequested = true;
     try {
-      // O evento "connecting" já indica que o socket foi iniciado. Não atrasar
-      // a solicitação: em conexões instáveis o socket pode fechar antes do timer.
+      // Só é chamado depois do primeiro QR: o handshake de registro já terminou
+      // e o WhatsApp está aguardando o pareamento.
       const code = await withTimeout(sock.requestPairingCode(pairingPhone), 20000, 'Solicitação do pairing code');
       if (connectionClosed) return;
       logInfo('🔐 TOGI BOT — PAIRING CODE', [
@@ -218,11 +228,12 @@ async function startBot() {
 
   logInfo(`🚀 ${config.bot.name} iniciando`, [`📦 ${commands.size} comandos carregados`, `🗃️ Banco: ${process.env.DATABASE_PATH || './data/togi.sqlite'}`, '🛡️ Anti-palavrão: DESATIVADO']);
 
-  // Solicita o código somente quando o socket já iniciou a conexão.
-  // Pedir antes do evento "connecting" pode gerar um código rejeitado pelo WhatsApp.
+  // Solicita o código somente quando o WhatsApp emite o primeiro QR.
+  // NÃO usar o evento "connecting": ele dispara antes do handshake, e o
+  // requestPairingCode grava creds.me na hora. Com creds.me preenchido o
+  // handshake vira uma tentativa de LOGIN e o WhatsApp responde 401.
   sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
-    if (!state.creds.registered && pairingPhone && !pairingRequested && !connectionClosed &&
-        (connection === 'connecting' || Boolean(qr))) {
+    if (!state.creds.registered && pairingPhone && !pairingRequested && !connectionClosed && qr) {
       void requestPairingIfNeeded();
     }
     if (connection === 'open') { reconnectAttempts = 0; logInfo('🟢 TOGI CONECTADO', [`🤖 ${config.bot.name}`, `📦 ${commands.size} comandos disponíveis`]); if (!scheduleTimer) { scheduleTimer = setInterval(() => processGroupSchedules(sock), 60000); scheduleTimer.unref?.(); processGroupSchedules(sock).catch(() => {}); } }

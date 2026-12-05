@@ -55,8 +55,10 @@ function power(card) {
 }
 
 export default {
-  name: 'arcade',
-  aliases: ['jogos','moeda','coin','dado','alvo','reflexo','intruso','sequencia','memoria','quiz','digite','corrida','spam','detetive','codigo','senha','impostor','batalhacartas','cartasempare','cartadodia','quizgrupo','escape'],
+  // Versão compacta do Arcade. O comando canônico (.arcade e seus aliases)
+  // fica em arcade.js; esta versão continua acessível como .arcade2.
+  name: 'arcade2',
+  aliases: [],
   category: 'fun',
   description: 'Central de minijogos do Togi.',
   async execute({ sender, chat, args, commandName, reply }) {

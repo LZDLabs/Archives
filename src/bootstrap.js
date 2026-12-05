@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import fs from 'node:fs';
-import { initializeSupabasePersistence } from './services/supabase-persistence.js';
+import { initializeSupabasePersistence, syncToSupabase } from './services/supabase-persistence.js';
 
 const lockPath = `/tmp/togi-bot-${typeof process.getuid === 'function' ? process.getuid() : 'user'}.lock`;
 let ownsLock = false;
@@ -52,8 +52,17 @@ function releaseLock() {
 
 acquireLock();
 process.once('exit', releaseLock);
-process.once('SIGINT', () => { releaseLock(); process.exit(130); });
-process.once('SIGTERM', () => { releaseLock(); process.exit(143); });
+// Envia o estado final ao Supabase antes de encerrar (deploy/restart),
+// para não perder o que mudou desde a última sincronização periódica.
+async function shutdown(code) {
+  try {
+    await Promise.race([syncToSupabase(), new Promise(resolve => setTimeout(resolve, 8000))]);
+  } catch {}
+  releaseLock();
+  process.exit(code);
+}
+process.once('SIGINT', () => { void shutdown(130); });
+process.once('SIGTERM', () => { void shutdown(143); });
 
 await initializeSupabasePersistence();
 await import('./index.js');

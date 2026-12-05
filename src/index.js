@@ -11,6 +11,7 @@ import { getAfk, clearAfk } from './services/afk-store.js';
 import { moderateGroupMessage } from './services/group-security.js';
 import { getCommandReaction } from './config/reactions.js';
 import { getPermissionLevel, isOwnerMessage } from './core/permissions.js';
+import { scheduleSupabaseSync } from './services/supabase-persistence.js';
 
 function isTerminalWriteError(error) { const code = String(error?.code || '').toUpperCase(); const errno = Number(error?.errno); return code === 'EPIPE' || code === 'EDQUOT' || errno === -32 || errno === -122; }
 function handleStdIOError(error) { if (isTerminalWriteError(error)) return; try { process.stderr.write(`[STDIO] ${error?.message || 'erro de escrita'}\n`); } catch {} }
@@ -182,7 +183,9 @@ async function startBot() {
     console.log(`🧹 Recuperação: SOADM desligado em ${soadmCleared} grupo(s); ${mutesCleared} mute(s) removido(s).`);
   }
   await fs.mkdir(config.connection.authDir, { recursive: true });
-  commands = await loadCommands();
+  // Carrega os comandos só uma vez. Recarregar a cada reconexão duplicava os
+  // módulos na memória e zerava jogos/sessões em andamento.
+  if (!commands.size) commands = await loadCommands();
   const { state, saveCreds } = await useMultiFileAuthState(config.connection.authDir);
   const { version } = await fetchLatestBaileysVersion();
   const messageCache = new Map();
@@ -270,7 +273,10 @@ async function startBot() {
   });
   if (!state.creds.registered && !pairingPhone) console.log('⚠️ PAIRING_PHONE não configurado.'); else if (state.creds.registered) console.log('🔑 Sessão existente encontrada.');
   sock.ev.on('group-participants.update', async update => { try { await sendCommunityEvent(sock, update); } catch (error) { console.log('⚠️ Erro no Community Manager:', error?.message || 'erro desconhecido'); } });
-  sock.ev.on('messages.upsert', async ({ messages }) => {
+  sock.ev.on('messages.upsert', async ({ messages, type }) => {
+    // 'append' = mensagens antigas/sincronizadas na reconexão. Processá-las
+    // executava comandos antigos de novo (ex.: pagamentos e punições repetidos).
+    if (type !== 'notify') return;
     for (const message of messages || []) {
       if (!message?.message) continue;
       messageCache.set(message.key.id, message);
@@ -317,7 +323,7 @@ async function startBot() {
 
       logInfo('⚙️ COMANDO', [`👤 Usuário: ${userName || displayJid(effectiveSender)}`, `👥 Grupo: ${displayChat(chat, isGroup)}`, `▶️ Executando: .${name}${args.length ? ` ${args.join(' ')}` : ''}`]);
       void reactToCommand(sock, message, command);
-      try { await withTimeout(command.execute({ sock, message, sender: effectiveSender, chat, args, text: commandText, rawText: text, commandName: name.toLowerCase(), isGroup, reply, commands, react: async emoji => { try { await withTimeout(sock.sendMessage(chat, { react: { text: emoji, key: message.key } }), 10000, 'Reação'); } catch {} } }), name === 'onlyreverb' ? Number(process.env.ONLY_REVERB_TIMEOUT_MS || 1200000) : 90000, `Comando .${name}`); console.log(`✅ Comando concluído: .${name}`); } catch (error) { logError('❌ ERRO NO COMANDO', [`👤 Usuário: ${userName || displayJid(effectiveSender)}`, `👥 Grupo: ${displayChat(chat, isGroup)}`, `⚙️ Comando: .${name}`, `💥 ${error?.message || 'Erro desconhecido'}`]); await reply(`❌ Erro ao executar .${name}: ${error?.message || 'erro desconhecido'}`); }
+      try { await withTimeout(command.execute({ sock, message, sender: effectiveSender, chat, args, text: commandText, rawText: text, commandName: name.toLowerCase(), isGroup, reply, commands, react: async emoji => { try { await withTimeout(sock.sendMessage(chat, { react: { text: emoji, key: message.key } }), 10000, 'Reação'); } catch {} } }), name === 'onlyreverb' ? Number(process.env.ONLY_REVERB_TIMEOUT_MS || 1200000) : 90000, `Comando .${name}`); console.log(`✅ Comando concluído: .${name}`); scheduleSupabaseSync(); } catch (error) { logError('❌ ERRO NO COMANDO', [`👤 Usuário: ${userName || displayJid(effectiveSender)}`, `👥 Grupo: ${displayChat(chat, isGroup)}`, `⚙️ Comando: .${name}`, `💥 ${error?.message || 'Erro desconhecido'}`]); await reply(`❌ Erro ao executar .${name}: ${error?.message || 'erro desconhecido'}`); }
     }
   });
 }

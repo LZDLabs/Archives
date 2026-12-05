@@ -9,6 +9,7 @@ export async function loadCommands() {
   const commands = new Map();
   const aliases = [];
   const sources = new Map();
+  const discarded = [];
 
   async function walk(dir) {
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
@@ -20,7 +21,14 @@ export async function loadCommands() {
       }
       if (!entry.name.endsWith('.js')) continue;
 
-      const mod = await import(`${pathToFileURL(full).href}?v=${Date.now()}`);
+      let mod;
+      try {
+        mod = await import(pathToFileURL(full).href);
+      } catch (error) {
+        // Um arquivo com erro não deve impedir o bot inteiro de iniciar.
+        console.error(`⚠️ Falha ao carregar comando ${path.relative(commandsRoot, full)}: ${error?.message || error}`);
+        continue;
+      }
       const raw = mod.default;
       if (!raw) continue;
 
@@ -43,18 +51,36 @@ export async function loadCommands() {
       // dentro de uma subpasta. Entre comandos da mesma camada, o último
       // carregado continua tendo prioridade como antes.
       if (!existingSource || (!existingSource.isRoot && isRootCommand) || (existingSource.isRoot === isRootCommand)) {
+        const previous = commands.get(name);
+        if (previous) discarded.push(previous);
         commands.set(name, command);
         sources.set(name, { path: relative, isRoot: isRootCommand });
-      }
-
-      for (const alias of command.aliases || []) {
-        const normalized = String(alias).trim().toLowerCase();
-        if (normalized) aliases.push({ alias: normalized, command });
+      } else {
+        discarded.push(command);
       }
     }
   }
 
   await walk(commandsRoot);
+
+  // Os aliases vêm apenas dos comandos que realmente ficaram registrados.
+  // Antes, um arquivo duplicado descartado ainda registrava os próprios
+  // aliases, fazendo o nome e os aliases apontarem para versões diferentes.
+  for (const command of new Set(commands.values())) {
+    for (const alias of command.aliases || []) {
+      const normalized = String(alias).trim().toLowerCase();
+      if (normalized) aliases.push({ alias: normalized, command });
+    }
+  }
+  // Aliases exclusivos de uma cópia descartada continuam funcionando, mas
+  // apontam para a versão canônica do mesmo comando.
+  for (const old of discarded) {
+    const canonical = commands.get(old.name);
+    for (const alias of old.aliases || []) {
+      const normalized = String(alias).trim().toLowerCase();
+      if (normalized && canonical) aliases.push({ alias: normalized, command: canonical });
+    }
+  }
 
   // Um alias nunca deve substituir um comando que já possui esse nome.
   // Ex.: .quiz deve usar o comando dedicado de quiz, não o alias do Arcade.

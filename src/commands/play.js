@@ -69,18 +69,8 @@ export default {
     let track = null;
     let audio = null;
     let lastError = null;
-    let youtubeError = null;
-    let fallbackError = null;
-    // O bot encerra qualquer comando após 90s. Reserva tempo para a fonte
-    // alternativa e para o envio em vez de gastar tudo tentando o YouTube.
-    const startedAt = Date.now();
-    const youtubeBudgetMs = Number(process.env.MUSIC_YOUTUBE_BUDGET_MS || 55000);
 
     for (const candidate of candidates) {
-      if (Date.now() - startedAt > youtubeBudgetMs) {
-        console.warn('[TOGI MUSIC FALLBACK] Tempo do YouTube esgotado; pulando os demais resultados.');
-        break;
-      }
       try {
         const candidateTrack = {
           ...candidate,
@@ -95,7 +85,6 @@ export default {
         break;
       } catch (error) {
         lastError = error;
-        youtubeError ??= error;
         console.warn(`[TOGI MUSIC FALLBACK] Falha em "${candidate.title}": ${error?.message || error}`);
       }
     }
@@ -125,19 +114,13 @@ export default {
         }
       } catch (error) {
         lastError = error;
-        fallbackError = error;
         console.warn('[TOGI MUSIC FALLBACK] Fontes licenciadas também falharam:', error?.message || error);
       }
     }
 
     if (!identified || !track || !audio) {
       console.error('[TOGI MUSIC DOWNLOAD] Todas as fontes falharam:', lastError);
-      const short = error => String(error?.message || error || '').replace(/\s+/g, ' ').trim().slice(0, 400);
-      const reasons = [];
-      if (youtubeError) reasons.push(`▶️ YouTube: ${short(youtubeError)}`);
-      reasons.push(`📀 Fonte alternativa: ${fallbackError ? short(fallbackError) : 'nenhuma música livre encontrada com esse nome'}`);
-      if (!reasons.length) reasons.push('nenhuma fonte retornou áudio');
-      return reply(`❌ Não consegui preparar o áudio. Tente outra versão ou outro nome da música.\n\n🔧 Motivo:\n${reasons.join('\n')}`);
+      return reply('❌ Não consegui preparar o áudio. Tente outra versão ou outro nome da música.');
     }
 
     const player = [

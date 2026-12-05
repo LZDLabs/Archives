@@ -85,53 +85,50 @@ function resolveVideoUrl(video) {
   throw new Error('URL do vídeo do YouTube inválida.');
 }
 
-async function transcodeToMp3(inputPath) {
-  if (!ffmpegPath) throw new Error('FFmpeg não foi encontrado.');
+// Escolhe a qualidade pela duração para o MP3 caber no limite, em vez de
+// recusar músicas longas. 128 kbps cabe ~20 min em 20 MB; acima disso a
+// qualidade cai aos poucos (mínimo 32 kbps mono, ~80 min).
+const BITRATE_STEPS = [128, 96, 64, 48, 32];
+const TARGET_BYTES = Math.floor(MAX_AUDIO_BYTES * 0.92);
 
-  const outputPath = path.join(
-    os.tmpdir(),
-    `togi-${Date.now()}-${Math.random().toString(16).slice(2)}.mp3`
-  );
+function pickStartBitrate(durationSeconds) {
+  const seconds = Number(durationSeconds) || 0;
+  if (!seconds) return 128;
+  const fits = Math.floor((TARGET_BYTES * 8) / seconds / 1000);
+  return BITRATE_STEPS.find(step => step <= fits) ?? 32;
+}
 
-  await new Promise((resolve, reject) => {
-    const ffmpeg = spawn(ffmpegPath, [
-      '-hide_banner',
-      '-loglevel',
-      'error',
-      '-i',
-      inputPath,
-      '-vn',
-      '-ac',
-      '2',
-      '-ar',
-      '44100',
-      '-b:a',
-      '128k',
-      '-f',
-      'mp3',
-      outputPath
-    ]);
-
+function runFfmpeg(args) {
+  return new Promise((resolve, reject) => {
+    const ffmpeg = spawn(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-nostdin', ...args]);
     const errors = [];
     ffmpeg.stderr.on('data', chunk => errors.push(chunk));
     ffmpeg.once('error', reject);
     ffmpeg.once('close', code => {
       if (code !== 0) {
-        return reject(new Error(
-          `FFmpeg falhou (${code}): ${Buffer.concat(errors).toString().slice(0, 500)}`
-        ));
+        return reject(new Error(`FFmpeg falhou (${code}): ${Buffer.concat(errors).toString().slice(0, 500)}`));
       }
       resolve();
     });
   });
+}
+
+export async function transcodeToMp3(inputPath, durationSeconds = 0) {
+  if (!ffmpegPath) throw new Error('FFmpeg não foi encontrado no servidor.');
+
+  const outputPath = path.join(os.tmpdir(), `togi-${Date.now()}-${Math.random().toString(16).slice(2)}.mp3`);
+  const first = pickStartBitrate(durationSeconds);
 
   try {
-    const buffer = await fs.readFile(outputPath);
-    if (!buffer.length) throw new Error('FFmpeg gerou áudio vazio.');
-    if (buffer.length > MAX_AUDIO_BYTES) {
-      throw new Error('Áudio convertido excedeu o limite permitido pelo Togi.');
+    for (const kbps of BITRATE_STEPS.filter(step => step <= first)) {
+      const channels = kbps <= 48 ? '1' : '2';
+      await runFfmpeg(['-y', '-i', inputPath, '-vn', '-ac', channels, '-ar', '44100', '-b:a', `${kbps}k`, '-f', 'mp3', outputPath]);
+      const buffer = await fs.readFile(outputPath);
+      if (!buffer.length) throw new Error('FFmpeg gerou áudio vazio.');
+      if (buffer.length <= MAX_AUDIO_BYTES) return buffer;
+      console.warn(`[TOGI MUSIC] ${kbps} kbps ainda ficou grande (${Math.round(buffer.length / 1048576)} MB); reduzindo a qualidade.`);
     }
-    return buffer;
+    throw new Error(`A música é longa demais para enviar pelo WhatsApp (limite de ${Math.round(MAX_AUDIO_BYTES / 1048576)} MB mesmo na menor qualidade).`);
   } finally {
     await fs.rm(outputPath, { force: true }).catch(() => {});
   }
@@ -186,7 +183,7 @@ export async function downloadYouTubeAudio(video) {
   const { inputPath, tempDir } = await downloadRawAudio(videoUrl);
 
   try {
-    const buffer = await transcodeToMp3(inputPath);
+    const buffer = await transcodeToMp3(inputPath, video?.duration);
     await writeCache(videoId, buffer);
 
     return {

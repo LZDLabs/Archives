@@ -132,7 +132,7 @@ export default {
 
     if (!identified || !track || !audio) {
       console.error('[TOGI MUSIC DOWNLOAD] Todas as fontes falharam:', lastError);
-      const short = error => String(error?.message || error || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+      const short = error => String(error?.message || error || '').replace(/\s+/g, ' ').trim().slice(0, 400);
       const reasons = [];
       if (youtubeError) reasons.push(`▶️ YouTube: ${short(youtubeError)}`);
       reasons.push(`📀 Fonte alternativa: ${fallbackError ? short(fallbackError) : 'nenhuma música livre encontrada com esse nome'}`);

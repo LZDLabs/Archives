@@ -166,6 +166,22 @@ const YTDLP_CLIENTS = String(process.env.YTDLP_CLIENTS || 'web_safari,mweb,defau
 const YTDLP_TOTAL_BUDGET_MS = Number(process.env.YTDLP_TOTAL_BUDGET_MS || 40000);
 let preferredClient = null;
 
+// Resume o erro do yt-dlp em poucas palavras, incluindo os avisos que
+// explicam a causa (ex.: formatos escondidos por falta de PO Token).
+function summarizeYtDlpError(raw) {
+  const text = String(raw || '');
+  const poToken = /PO Token|po_token|missing a url/i.test(text);
+  if (/Sign in to confirm|LOGIN_REQUIRED|not a bot/i.test(text)) return 'pede login (bloqueio anti-robô)';
+  if (/Requested format is not available|Only images are available/i.test(text)) {
+    return poToken ? 'formatos escondidos (YouTube exigiu PO Token)' : 'nenhum formato de áudio oferecido';
+  }
+  if (/HTTP Error 403/i.test(text)) return poToken ? '403 (YouTube exigiu PO Token)' : '403 bloqueado';
+  if (/page needs to be reloaded/i.test(text)) return 'página recusada';
+  if (/Video unavailable|Private video|removed/i.test(text)) return 'vídeo indisponível';
+  const line = text.split('\n').find(item => /ERROR/i.test(item)) || text;
+  return line.replace(/^.*?ERROR:\s*(\[[^\]]+\]\s*[\w-]+:\s*)?/i, '').replace(/\s+/g, ' ').trim().slice(0, 90);
+}
+
 function runYtDlp(bin, args, timeoutMs) {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -176,9 +192,7 @@ function runYtDlp(bin, args, timeoutMs) {
     child.once('close', code => {
       clearTimeout(timer);
       if (code === 0) return resolve();
-      const raw = Buffer.concat(errors).toString();
-      const text = raw.split('\n').filter(line => /ERROR/i.test(line)).join(' ') || raw;
-      reject(new Error(text.replace(/^.*?ERROR:\s*/i, '').replace(/\s+/g, ' ').trim().slice(0, 160)));
+      reject(new Error(summarizeYtDlpError(Buffer.concat(errors).toString())));
     });
   });
 }
@@ -198,7 +212,7 @@ async function downloadWithYtDlp(videoUrl, tempDir) {
   if (!bin) throw new Error('yt-dlp não instalado');
 
   const baseArgs = [
-    '--no-playlist', '--no-warnings', '--no-progress', '--no-part',
+    '--no-playlist', '--no-progress', '--no-part',
     '--socket-timeout', '15',
     '--js-runtimes', `node:${process.execPath}`,
     // Prefere só o áudio. Alguns clientes (ex.: web_safari) só oferecem vídeo

@@ -247,6 +247,8 @@ async function downloadWithYtDlp(videoUrl, tempDir) {
 
   const startedAt = Date.now();
   const failures = [];
+  const knownGood = preferredClient;
+  let loginWalls = 0;
   for (const client of clients) {
     const remaining = YTDLP_TOTAL_BUDGET_MS - (Date.now() - startedAt);
     if (remaining < 5000) { failures.push('tempo esgotado'); break; }
@@ -267,9 +269,22 @@ async function downloadWithYtDlp(videoUrl, tempDir) {
       }
       return file;
     } catch (error) {
-      failures.push(`${client}: ${error?.message || error}`);
-      if (client === preferredClient) preferredClient = null;
+      const message = String(error?.message || error);
+      failures.push(`${client}: ${message}`);
       await fs.rm(attemptDir, { recursive: true, force: true }).catch(() => {});
+
+      // "Pede login" e "vídeo indisponível" costumam valer para o VÍDEO, não
+      // para o cliente: o YouTube bloqueia vídeo por vídeo. Nesses casos não
+      // adianta testar todos os clientes; é melhor o .play passar logo para o
+      // próximo resultado da busca. E o cliente bom não deve ser "esquecido".
+      const perVideo = /pede login|vídeo indisponível/.test(message) ||
+        (client === knownGood && /nenhum formato|formatos escondidos/.test(message));
+      if (perVideo) {
+        loginWalls += 1;
+        if (client === knownGood || loginWalls >= 2) break;
+        continue;
+      }
+      if (client === preferredClient) preferredClient = null;
     }
   }
   throw new Error(`yt-dlp — ${failures.join('; ')}${cookies ? '' : ' (sem cookies do YouTube)'}`);
@@ -319,6 +334,9 @@ async function downloadRawAudio(videoUrl) {
   const errors = [];
 
   for (const [label, method] of [['yt-dlp', downloadWithYtDlp], ['ytdown', downloadWithYtdown]]) {
+    // Se o yt-dlp já viu o vídeo pedir login, o ytdown vai bater no mesmo
+    // bloqueio: pula para economizar tempo para o próximo resultado.
+    if (label === 'ytdown' && /pede login|nenhum formato|formatos escondidos/.test(errors.join(' '))) continue;
     try {
       return { inputPath: await method(videoUrl, tempDir), tempDir };
     } catch (error) {

@@ -75,7 +75,7 @@ export async function downloadAudioTarget(target) {
   return streamToBuffer(stream);
 }
 
-function runFfmpeg(args, capture = false) {
+export function runFfmpeg(args, capture = false) {
   if (!ffmpegPath) throw new Error('FFmpeg não está disponível no servidor.');
 
   return new Promise((resolve, reject) => {
@@ -148,7 +148,7 @@ async function writeImpulseResponse(path, decaySeconds) {
   await writeFile(path, makeImpulseResponse(decaySeconds));
 }
 
-async function runExternal(command, args, timeoutMs = 15 * 60 * 1000) {
+export async function runExternal(command, args, timeoutMs = 15 * 60 * 1000) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       env: {

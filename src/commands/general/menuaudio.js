@@ -28,6 +28,7 @@ export default {
 ┃ 🌌 ${p}reverb <1-10> — Aplicar reverb com intensidade
 ┃ 🎤 ${p}onlyreverb normal|ultra — Isolar voz + reverb
 ┃ ✨ ${p}ultrareverb — Reverb de ambiente intenso
+┃ 🎬 ${p}edit [leve|medio|forte] — Voz em destaque nos melhores trechos
 ┃ 💧 ${p}liquid <1-10> — Efeito Digital Liquid
 ┃ 🎧 ${p}8d — Efeito de áudio 8D
 ┃

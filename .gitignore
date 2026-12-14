@@ -7,3 +7,4 @@ data/auth/
 npm-debug.log*
 .venv-audio/
 data/music-cache/
+data/edit-cache/

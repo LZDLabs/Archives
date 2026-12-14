@@ -19,10 +19,10 @@ function fillRect(buf, x, y, w, h, color) {
   }
 }
 
-const shade = (c, f) => [Math.min(255, c[0] * f) | 0, Math.min(255, c[1] * f) | 0, Math.min(255, c[2] * f) | 0];
+export const shade = (c, f) => [Math.min(255, c[0] * f) | 0, Math.min(255, c[1] * f) | 0, Math.min(255, c[2] * f) | 0];
 
 // Texturas procedurais: u,v em [0,1).
-function wallTexel(type, u, v) {
+export function wallTexel(type, u, v) {
   if (type === '#') { // tijolos
     const row = Math.floor(v * 8);
     const off = row % 2 ? 0.25 : 0;
@@ -49,7 +49,7 @@ function wallTexel(type, u, v) {
 }
 
 // Sprites: retorna cor ou null (transparente).
-function spriteTexel(obj, u, v, tick) {
+export function spriteTexel(obj, u, v, tick) {
   const cx = u - 0.5;
   if (obj.kind === 'E') { // drone flutuante: esfera vermelha com olho
     const cy = v - 0.45, r = Math.hypot(cx, cy);

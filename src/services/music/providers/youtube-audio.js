@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import YTdownload from '@hoangquyet/ytdown';
@@ -137,7 +138,123 @@ async function transcodeToMp3(inputPath) {
   }
 }
 
+// ───────────── yt-dlp (downloader principal) ─────────────
+// O YouTube passou a bloquear o ytdown neste servidor (LOGIN_REQUIRED / 403).
+// O yt-dlp, imitando outros "clientes" do YouTube, passa pelo bloqueio.
+// Testado no servidor: web_safari, default, mweb, tv_simply e web_embedded
+// baixaram; android_vr, tv e ios não. O que funcionar é lembrado e tentado
+// primeiro no próximo download.
+//   YTDLP_PATH       caminho do yt-dlp (padrão: procura no PATH)
+//   YOUTUBE_COOKIES  cookies.txt de uma conta (padrão: ./data/youtube-cookies.txt)
+//   YTDLP_CLIENTS    ordem dos clientes (separados por vírgula)
+const YTDLP_CLIENTS = String(process.env.YTDLP_CLIENTS || 'web_safari,default,mweb,tv_simply,web_embedded')
+  .split(',').map(item => item.trim()).filter(Boolean);
+const YTDLP_ATTEMPT_TIMEOUT_MS = 40000;
+let workingClient = null;
+
+function findYtDlp() {
+  const dirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const candidate of [process.env.YTDLP_PATH, ...dirs.map(dir => path.join(dir, 'yt-dlp'))]) {
+    if (!candidate) continue;
+    try { fsSync.accessSync(candidate, fsSync.constants.X_OK); return candidate; } catch {}
+  }
+  return null;
+}
+
+function explainYtDlpError(stderr) {
+  const text = String(stderr || '');
+  if (/Sign in to confirm|LOGIN_REQUIRED|not a bot/i.test(text)) return 'pede login';
+  if (/Requested format is not available|Only images are available/i.test(text)) return 'sem formatos';
+  if (/HTTP Error 403/i.test(text)) return '403';
+  if (/Video unavailable|Private video/i.test(text)) return 'vídeo indisponível';
+  const line = text.split('\n').find(item => /ERROR/i.test(item)) || text;
+  return line.replace(/^.*?ERROR:\s*/i, '').replace(/\s+/g, ' ').trim().slice(0, 100) || 'erro desconhecido';
+}
+
+function runYtDlp(bin, args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const errors = [];
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('demorou demais')); }, YTDLP_ATTEMPT_TIMEOUT_MS);
+    child.stderr.on('data', chunk => errors.push(chunk));
+    child.once('error', error => { clearTimeout(timer); reject(error); });
+    child.once('close', code => {
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(new Error(explainYtDlpError(Buffer.concat(errors).toString())));
+    });
+  });
+}
+
+async function downloadWithYtDlp(videoUrl) {
+  const bin = findYtDlp();
+  if (!bin) throw new Error('yt-dlp não instalado');
+
+  const cookies = path.resolve(process.env.YOUTUBE_COOKIES || './data/youtube-cookies.txt');
+  const hasCookies = fsSync.existsSync(cookies);
+  const clients = [...new Set([workingClient, ...YTDLP_CLIENTS].filter(Boolean))];
+  const failures = [];
+  let loginWalls = 0;
+
+  for (const client of clients) {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'togi-ytdlp-'));
+    const args = [
+      '--no-playlist', '--no-progress', '--no-part', '--socket-timeout', '15',
+      '--js-runtimes', `node:${process.execPath}`,
+      '--extractor-args', `youtube:player_client=${client}`,
+      // Só o áudio; se o cliente só oferecer vídeo com áudio junto, pega a
+      // menor resolução (o áudio é o mesmo e o download fica bem menor).
+      '-f', 'bestaudio/best[height<=240]/worst[acodec!=none]/best',
+      '-o', path.join(tempDir, 'audio.%(ext)s')
+    ];
+    if (hasCookies) {
+      // Cópia: o yt-dlp regrava o arquivo de cookies.
+      await fs.copyFile(cookies, path.join(tempDir, 'cookies.txt'));
+      args.push('--cookies', path.join(tempDir, 'cookies.txt'));
+    }
+    args.push(videoUrl);
+
+    try {
+      await runYtDlp(bin, args);
+      const name = (await fs.readdir(tempDir)).find(item => item.startsWith('audio.'));
+      const file = name ? path.join(tempDir, name) : null;
+      const stat = file ? await fs.stat(file).catch(() => null) : null;
+      if (!stat?.isFile() || !stat.size) throw new Error('não gerou arquivo');
+      if (workingClient !== client) console.log(`[TOGI MUSIC] yt-dlp: usando o cliente "${client}".`);
+      workingClient = client;
+      return file;
+    } catch (error) {
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      const reason = String(error?.message || error);
+      failures.push(`${client}: ${reason}`);
+      // Quando o YouTube pede login, o bloqueio vale para o VÍDEO, não para o
+      // cliente: não adianta testar todos. O .play passa ao próximo resultado.
+      const blockedVideo = reason === 'pede login' || reason === 'vídeo indisponível' ||
+        (client === workingClient && reason === 'sem formatos');
+      if (blockedVideo && (client === workingClient || ++loginWalls >= 2)) break;
+    }
+  }
+  throw new Error(`yt-dlp (${failures.join('; ')})${hasCookies ? '' : ' [sem cookies]'}`);
+}
+
 async function downloadRawAudio(videoUrl) {
+  let ytDlpError = null;
+  try {
+    return await downloadWithYtDlp(videoUrl);
+  } catch (error) {
+    ytDlpError = error;
+    // Vídeo bloqueado com pedido de login: o ytdown bate no mesmo bloqueio.
+    if (/pede login|sem formatos/.test(String(error?.message))) throw new Error(`Falha no download do YouTube: ${error.message}`);
+  }
+  try {
+    return await downloadWithYtdown(videoUrl);
+  } catch (error) {
+    throw new Error(`${error?.message || error} | ${ytDlpError?.message || ''}`);
+  }
+}
+
+// Downloader original (ytdown), sem alterações. Usado como reserva.
+async function downloadWithYtdown(videoUrl) {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'togi-ytdown-'));
   const inputPath = path.join(tempDir, 'audio');
 

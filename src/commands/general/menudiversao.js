@@ -16,6 +16,7 @@ export default {
 
 🎮 *TOGI GAMES*
 ├ .jogos
+├ .fps (FPS 3D na conversa)
 ├ .forca
 ├ .anagrama
 ├ .adivinhe

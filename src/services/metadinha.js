@@ -3,8 +3,9 @@ import { createHash } from 'node:crypto';
 const SEARCH_SOURCES = [
   {
     name: 'Bing Images',
-    buildUrl: (query, page = 0) =>
-      `https://www.bing.com/images/search?q=${encodeURIComponent(query)}&form=HDRSC2&adlt=strict&first=${page * 35 + 1}`,
+    // aspect-wide: pede imagens largas (onde ficam os pares lado a lado).
+    buildUrl: (query, page = 0, wide = true) =>
+      `https://www.bing.com/images/search?q=${encodeURIComponent(query)}&form=HDRSC2&adlt=strict&first=${page * 35 + 1}${wide ? '&qft=%2Bfilterui%3Aaspect-wide' : ''}`,
     marker: '"murl":"'
   },
   {
@@ -14,6 +15,9 @@ const SEARCH_SOURCES = [
     marker: '"ou":"'
   }
 ];
+
+const UA = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/140 Mobile Safari/537.36';
+const debug = (...args) => { if (process.env.METADINHA_DEBUG) console.log('[METADINHA]', ...args); };
 
 const STYLE_QUERIES = {
   mm: ['two boys matching pfp', 'boys matching icons', 'male matching pfp', 'best friends boys matching icons', 'bros matching pfp'],
@@ -97,7 +101,7 @@ function extractMarkedUrls(html, marker) {
 async function fetchText(url) {
   const response = await fetch(url, {
     headers: {
-      'user-agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/140 Mobile Safari/537.36',
+      'user-agent': UA,
       'accept-language': 'pt-BR,pt;q=0.9,en;q=0.8'
     },
     redirect: 'follow',
@@ -129,7 +133,13 @@ async function downloadImage(url) {
   return { buffer, mimeType: contentType.split(';')[0] || 'image/jpeg', url };
 }
 
-async function splitMatchingPair(image) {
+async function cut(sharp, buffer, region) {
+  return sharp(buffer).extract(region).jpeg({ quality: 92 }).toBuffer();
+}
+
+// Aceita metadinha lado a lado (2:1) ou uma em cima da outra (1:2).
+// Cada metade precisa ser mais ou menos quadrada, para não cortar foto comum.
+export async function splitMatchingPair(image) {
   try {
     const sharpModule = await import('sharp');
     const sharp = sharpModule.default || sharpModule;
@@ -137,44 +147,56 @@ async function splitMatchingPair(image) {
 
     const width = Number(metadata.width || 0);
     const height = Number(metadata.height || 0);
-    if (width < 500 || height < 500) return null;
-
     const ratio = width / height;
 
-    // Cada metade precisa ser aproximadamente QUADRADA.
-    // Isso impede pegar uma foto de duas pessoas e cortar na cintura.
-    if (ratio < 1.78 || ratio > 2.22) return null;
+    if (ratio >= 1.6 && ratio <= 2.5 && height >= 150) {
+      const half = Math.floor(width / 2);
+      const pair = await Promise.all([
+        cut(sharp, image.buffer, { left: 0, top: 0, width: half, height }),
+        cut(sharp, image.buffer, { left: half, top: 0, width: width - half, height })
+      ]);
+      return pair.map(buffer => ({ buffer, mimeType: 'image/jpeg', sourceUrl: image.url }));
+    }
 
-    const halfWidth = Math.floor(width / 2);
-    const halfRatio = halfWidth / height;
+    if (ratio >= 0.4 && ratio <= 0.625 && width >= 150) {
+      const half = Math.floor(height / 2);
+      const pair = await Promise.all([
+        cut(sharp, image.buffer, { left: 0, top: 0, width, height: half }),
+        cut(sharp, image.buffer, { left: 0, top: half, width, height: height - half })
+      ]);
+      return pair.map(buffer => ({ buffer, mimeType: 'image/jpeg', sourceUrl: image.url }));
+    }
 
-    if (halfRatio < 0.82 || halfRatio > 1.18) return null;
-
-    const left = await sharp(image.buffer)
-      .extract({ left: 0, top: 0, width: halfWidth, height })
-      .jpeg({ quality: 92 })
-      .toBuffer();
-
-    const right = await sharp(image.buffer)
-      .extract({ left: halfWidth, top: 0, width: width - halfWidth, height })
-      .jpeg({ quality: 92 })
-      .toBuffer();
-
-    return [
-      { buffer: left, mimeType: 'image/jpeg', sourceUrl: image.url },
-      { buffer: right, mimeType: 'image/jpeg', sourceUrl: image.url }
-    ];
+    return null;
   } catch {
     return null;
   }
 }
 
+const looksLikePair = (w, h) => !w || !h || (w / h >= 1.6 && w / h <= 2.5) || (w / h >= 0.4 && w / h <= 0.625);
+
+// DuckDuckGo devolve JSON com largura/altura: dá para filtrar antes de baixar.
+async function searchDuckDuckGo(query, page = 0) {
+  const home = await fetchText(`https://duckduckgo.com/?q=${encodeURIComponent(query)}&iax=images&ia=images`);
+  const vqd = /vqd=["']?([\d-]+)["']?/.exec(home)?.[1];
+  if (!vqd) throw new Error('DuckDuckGo sem token');
+  const response = await fetch(`https://duckduckgo.com/i.js?l=wt-wt&o=json&q=${encodeURIComponent(query)}&vqd=${vqd}&f=,,,,,&p=1${page ? `&s=${page * 100}` : ''}`, {
+    headers: { 'user-agent': UA, referer: 'https://duckduckgo.com/', accept: 'application/json' },
+    signal: AbortSignal.timeout(12000)
+  });
+  if (!response.ok) throw new Error(`DuckDuckGo HTTP ${response.status}`);
+  const data = await response.json();
+  return (data.results || [])
+    .filter(r => r.image && looksLikePair(Number(r.width), Number(r.height)))
+    .map(r => r.image);
+}
+
 export function buildMetadinhaQueries(theme = 'anime', type = 'random') {
   const cleanTheme = resolveMetadinhaTheme(theme) || 'anime';
   const bases = STYLE_QUERIES[type] || STYLE_QUERIES.random;
-  const extras = ['side by side', 'pfp 2 in 1', 'split pfp', 'matching pfp collage', 'icons pair'];
+  const extras = ['', 'side by side', '2 in 1', 'split'];
 
-  return bases.flatMap(base => extras.map(extra => `${cleanTheme} ${base} ${extra}`));
+  return bases.flatMap(base => extras.map(extra => `${cleanTheme} ${base} ${extra}`.trim()));
 }
 
 export function getMetadinhaOptions() {
@@ -220,42 +242,55 @@ async function collectCandidates(queries, chat) {
   // a mesma metadinha sair sempre (antes era sempre a 1ª da 1ª página).
   const jobs = [];
   for (const query of shuffle(queries).slice(0, 4)) {
+    const page = Math.floor(Math.random() * 3);
     for (const source of SEARCH_SOURCES) {
-      jobs.push({ source, query, page: Math.floor(Math.random() * 3) });
+      jobs.push({ name: source.name, run: async () => extractMarkedUrls(decodeHtml(await fetchText(source.buildUrl(query, page))), source.marker) });
     }
+    jobs.push({ name: 'DuckDuckGo', run: () => searchDuckDuckGo(query, page) });
   }
 
-  const results = await Promise.allSettled(jobs.map(async ({ source, query, page }) => {
-    const html = await fetchText(source.buildUrl(query, page));
-    return extractMarkedUrls(decodeHtml(html), source.marker);
-  }));
-
+  const results = await Promise.allSettled(jobs.map(job => job.run()));
+  const stats = {};
   const seen = new Set();
   const fresh = [];
   const old = [];
-  for (const result of results) {
-    if (result.status !== 'fulfilled') continue;
+  results.forEach((result, i) => {
+    const name = jobs[i].name;
+    stats[name] ||= { ok: 0, erro: 0, urls: 0, ultimoErro: '' };
+    if (result.status !== 'fulfilled') {
+      stats[name].erro += 1;
+      stats[name].ultimoErro = result.reason?.message || String(result.reason);
+      return;
+    }
+    stats[name].ok += 1;
+    stats[name].urls += result.value.length;
     for (const url of result.value) {
       if (seen.has(url)) continue;
       seen.add(url);
       (wasSent(chat, url) ? old : fresh).push(url);
     }
-  }
+  });
+  lastStats.fontes = stats;
+  debug('fontes', JSON.stringify(stats));
   return { fresh: shuffle(fresh), old: shuffle(old) };
 }
 
-async function findPair(urls, chat) {
+async function findPair(urls, chat, allowRepeat = false) {
   // Baixa em lotes paralelos para responder rápido.
-  for (let i = 0; i < Math.min(urls.length, 60); i += 6) {
-    const batch = urls.slice(i, i + 6);
+  for (let i = 0; i < Math.min(urls.length, 96); i += 8) {
+    const batch = urls.slice(i, i + 8);
     const pairs = await Promise.allSettled(batch.map(async url => {
       const image = await downloadImage(url);
       const pair = await splitMatchingPair(image);
       if (!pair) throw new Error('não é par');
       const fingerprint = createHash('sha1').update(image.buffer).digest('hex');
-      if (wasSent(chat, fingerprint)) throw new Error('repetida');
+      if (!allowRepeat && wasSent(chat, fingerprint)) throw new Error('repetida');
       return { url, fingerprint, pair };
     }));
+    for (const p of pairs) {
+      const reason = p.status === 'fulfilled' ? 'par encontrado' : (p.reason?.message || 'erro');
+      lastStats.imagens[reason] = (lastStats.imagens[reason] || 0) + 1;
+    }
     const found = pairs.find(p => p.status === 'fulfilled');
     if (found) {
       markSent(chat, found.value.url);
@@ -266,7 +301,12 @@ async function findPair(urls, chat) {
   return null;
 }
 
+// Resumo da última busca (para diagnosticar no servidor).
+let lastStats = { fontes: {}, imagens: {} };
+export function getLastMetadinhaStats() { return lastStats; }
+
 export async function searchMetadinhaImages(theme = 'anime', type = 'random', chat = '') {
+  lastStats = { fontes: {}, imagens: {} };
   const queries = buildMetadinhaQueries(theme, type);
 
   for (let round = 0; round < 2; round++) {
@@ -275,10 +315,11 @@ export async function searchMetadinhaImages(theme = 'anime', type = 'random', ch
     if (pair) return pair;
     // Última tentativa: aceita uma que já saiu, melhor que não mandar nada.
     if (round === 1 && old.length) {
-      const again = await findPair(old, '');
+      const again = await findPair(old, chat, true);
       if (again) return again;
     }
   }
 
+  console.log('[METADINHA] nenhum par encontrado:', JSON.stringify(lastStats));
   throw new Error('Não encontrei um par de metadinhas compatível com esse tema. Tente outro tema.');
 }

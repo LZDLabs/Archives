@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 const SEARCH_SOURCES = [
   {
     name: 'Bing Images',
@@ -14,11 +16,36 @@ const SEARCH_SOURCES = [
 ];
 
 const STYLE_QUERIES = {
-  mm: ['two boys matching pfp', 'boys matching profile pictures', 'male matching pfp'],
-  ff: ['two girls matching pfp', 'girls matching profile pictures', 'female matching pfp'],
-  mf: ['boy girl matching pfp', 'boy and girl matching profile pictures', 'male female matching pfp'],
-  random: ['matching pfp friends', 'matching profile pictures', 'matching pfp pair']
+  mm: ['two boys matching pfp', 'boys matching icons', 'male matching pfp', 'best friends boys matching icons', 'bros matching pfp'],
+  ff: ['two girls matching pfp', 'girls matching icons', 'female matching pfp', 'best friends girls matching icons', 'bff matching pfp'],
+  mf: ['couple matching pfp', 'boy girl matching icons', 'couple matching icons', 'his and hers matching pfp', 'matching pfp for couples'],
+  random: ['matching pfp', 'matching icons', 'matching pfp pair', 'duo matching pfp', 'matching profile pictures']
 };
+
+// Temas em português -> termo de busca (em inglês acha muito mais resultado).
+export const METADINHA_THEMES = {
+  anime: 'anime', manga: 'manga', dark: 'dark aesthetic', sombrio: 'dark aesthetic', fofo: 'cute', fofa: 'cute', cute: 'cute',
+  gato: 'cat', gatos: 'cat', cachorro: 'dog', cachorros: 'dog', urso: 'bear', aesthetic: 'aesthetic', estetica: 'aesthetic', estético: 'aesthetic',
+  kpop: 'kpop', bts: 'bts', naruto: 'naruto', onepiece: 'one piece', 'one piece': 'one piece', jujutsu: 'jujutsu kaisen',
+  demonslayer: 'demon slayer', 'demon slayer': 'demon slayer', dragonball: 'dragon ball', 'dragon ball': 'dragon ball',
+  bleach: 'bleach', chainsaw: 'chainsaw man', 'chainsaw man': 'chainsaw man', hellokitty: 'hello kitty', 'hello kitty': 'hello kitty',
+  sanrio: 'sanrio', kuromi: 'kuromi', desenho: 'cartoon', cartoon: 'cartoon', emo: 'emo', grunge: 'grunge', y2k: 'y2k',
+  coquette: 'coquette', pixel: 'pixel art', meme: 'meme', memes: 'meme', engracado: 'funny', engraçado: 'funny',
+  homemaranha: 'spiderman', 'homem aranha': 'spiderman', spiderman: 'spiderman', batman: 'batman', marvel: 'marvel',
+  disney: 'disney', ghibli: 'studio ghibli', pokemon: 'pokemon', minecraft: 'minecraft', roblox: 'roblox', games: 'gaming',
+  jogo: 'gaming', bob: 'spongebob', 'bob esponja': 'spongebob', simpsons: 'simpsons', shrek: 'shrek', sonic: 'sonic',
+  natal: 'christmas', halloween: 'halloween', 'dia dos namorados': 'valentines', flor: 'flower', flores: 'flowers',
+  lua: 'moon sun', sol: 'sun moon', anjo: 'angel devil', demonio: 'angel devil', vintage: 'vintage', preto: 'black and white'
+};
+
+export const METADINHA_POPULAR = ['anime', 'dark', 'fofo', 'gato', 'kpop', 'naruto', 'jujutsu', 'demon slayer', 'sanrio', 'desenho', 'emo', 'y2k', 'homem aranha', 'pokemon', 'ghibli', 'meme', 'lua', 'anjo'];
+
+export function resolveMetadinhaTheme(theme) {
+  const clean = normalize(theme).toLowerCase();
+  if (!clean) return null;
+  const plain = clean.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return METADINHA_THEMES[clean] || METADINHA_THEMES[plain] || METADINHA_THEMES[plain.replace(/\s+/g, '')] || clean;
+}
 
 function normalize(value) {
   return String(value || '')
@@ -67,37 +94,14 @@ function extractMarkedUrls(html, marker) {
   return urls;
 }
 
-function themeTokens(theme) {
-  return normalize(theme)
-    .toLowerCase()
-    .split(' ')
-    .filter(token => token.length >= 3);
-}
-
-function candidateMatchesTheme(candidate, theme) {
-  const tokens = themeTokens(theme);
-  if (!tokens.length) return true;
-
-  const haystack = [
-    candidate.url,
-    candidate.pageUrl,
-    candidate.title,
-    candidate.query
-  ].join(' ').toLowerCase();
-
-  // Para temas com várias palavras, exigimos que pelo menos a maioria
-  // apareça no contexto do resultado. Isso reduz muito resultados aleatórios.
-  const matches = tokens.filter(token => haystack.includes(token)).length;
-  return matches >= Math.max(1, Math.ceil(tokens.length * 0.6));
-}
-
 async function fetchText(url) {
   const response = await fetch(url, {
     headers: {
       'user-agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/140 Mobile Safari/537.36',
       'accept-language': 'pt-BR,pt;q=0.9,en;q=0.8'
     },
-    redirect: 'follow'
+    redirect: 'follow',
+    signal: AbortSignal.timeout(12000)
   });
 
   if (!response.ok) throw new Error(`Fonte respondeu HTTP ${response.status}`);
@@ -110,7 +114,8 @@ async function downloadImage(url) {
       'user-agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/140 Mobile Safari/537.36',
       accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8'
     },
-    redirect: 'follow'
+    redirect: 'follow',
+    signal: AbortSignal.timeout(12000)
   });
 
   if (!response.ok) throw new Error(`Imagem respondeu HTTP ${response.status}`);
@@ -165,22 +170,18 @@ async function splitMatchingPair(image) {
 }
 
 export function buildMetadinhaQueries(theme = 'anime', type = 'random') {
-  const cleanTheme = normalize(theme) || 'anime';
+  const cleanTheme = resolveMetadinhaTheme(theme) || 'anime';
   const bases = STYLE_QUERIES[type] || STYLE_QUERIES.random;
+  const extras = ['side by side', 'pfp 2 in 1', 'split pfp', 'matching pfp collage', 'icons pair'];
 
-  return bases.flatMap(base => [
-    `"${cleanTheme}" ${base} side by side square pfp`,
-    `"${cleanTheme}" ${base} two square profile pictures`,
-    `"${cleanTheme}" ${base} matching pfp collage`,
-    `"${cleanTheme}" ${base} matching pfp pair`
-  ]);
+  return bases.flatMap(base => extras.map(extra => `${cleanTheme} ${base} ${extra}`));
 }
 
 export function getMetadinhaOptions() {
   return [
-    { key: 'mm', label: '👦 + 👦 Menino + Menino' },
-    { key: 'ff', label: '👧 + 👧 Menina + Menina' },
-    { key: 'mf', label: '👦 + 👧 Menino + Menina' },
+    { key: 'mm', label: '👦👦 Amigos' },
+    { key: 'ff', label: '👧👧 Amigas' },
+    { key: 'mf', label: '💑 Casal' },
     { key: 'random', label: '🎲 Aleatório' }
   ];
 }
@@ -189,55 +190,94 @@ export function getPublicSearchSources() {
   return SEARCH_SOURCES.map(source => source.name);
 }
 
-export async function searchMetadinhaImages(theme = 'anime', type = 'random') {
-  const queries = buildMetadinhaQueries(theme, type);
-  const candidates = [];
-  const candidateSeen = new Set();
+// Lembra o que já foi enviado em cada chat para não repetir metadinha.
+const SENT_LIMIT = 400;
+const sentByChat = new Map();
 
-  for (const source of SEARCH_SOURCES) {
-    for (const query of queries) {
-      for (let page = 0; page < 4; page += 1) {
-        try {
-          const html = await fetchText(source.buildUrl(query, page));
-          const urls = extractMarkedUrls(decodeHtml(html), source.marker);
+function wasSent(chat, key) {
+  return sentByChat.get(chat || 'geral')?.has(key);
+}
 
-          for (const url of urls) {
-            if (candidateSeen.has(url)) continue;
-            candidateSeen.add(url);
+function markSent(chat, key) {
+  const id = chat || 'geral';
+  const set = sentByChat.get(id) || new Set();
+  set.add(key);
+  while (set.size > SENT_LIMIT) set.delete(set.values().next().value);
+  sentByChat.set(id, set);
+}
 
-            const candidate = {
-              url,
-              pageUrl: '',
-              title: '',
-              source: source.name,
-              query
-            };
+function shuffle(list) {
+  const copy = [...list];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
 
-            if (candidateMatchesTheme(candidate, theme)) {
-              candidates.push(candidate);
-            }
-
-            if (candidates.length >= 220) break;
-          }
-        } catch {}
-
-        if (candidates.length >= 220) break;
-      }
-
-      if (candidates.length >= 220) break;
+async function collectCandidates(queries, chat) {
+  // Sorteia buscas e páginas diferentes a cada pedido: é isso que evita
+  // a mesma metadinha sair sempre (antes era sempre a 1ª da 1ª página).
+  const jobs = [];
+  for (const query of shuffle(queries).slice(0, 4)) {
+    for (const source of SEARCH_SOURCES) {
+      jobs.push({ source, query, page: Math.floor(Math.random() * 3) });
     }
-
-    if (candidates.length >= 220) break;
   }
 
-  // Primeiro tentamos somente resultados fortemente relacionados ao tema.
-  // Só aceitamos uma imagem cujo próprio arquivo contenha os dois PFPs.
-  for (const candidate of candidates) {
-    try {
-      const image = await downloadImage(candidate.url);
+  const results = await Promise.allSettled(jobs.map(async ({ source, query, page }) => {
+    const html = await fetchText(source.buildUrl(query, page));
+    return extractMarkedUrls(decodeHtml(html), source.marker);
+  }));
+
+  const seen = new Set();
+  const fresh = [];
+  const old = [];
+  for (const result of results) {
+    if (result.status !== 'fulfilled') continue;
+    for (const url of result.value) {
+      if (seen.has(url)) continue;
+      seen.add(url);
+      (wasSent(chat, url) ? old : fresh).push(url);
+    }
+  }
+  return { fresh: shuffle(fresh), old: shuffle(old) };
+}
+
+async function findPair(urls, chat) {
+  // Baixa em lotes paralelos para responder rápido.
+  for (let i = 0; i < Math.min(urls.length, 60); i += 6) {
+    const batch = urls.slice(i, i + 6);
+    const pairs = await Promise.allSettled(batch.map(async url => {
+      const image = await downloadImage(url);
       const pair = await splitMatchingPair(image);
-      if (pair) return pair;
-    } catch {}
+      if (!pair) throw new Error('não é par');
+      const fingerprint = createHash('sha1').update(image.buffer).digest('hex');
+      if (wasSent(chat, fingerprint)) throw new Error('repetida');
+      return { url, fingerprint, pair };
+    }));
+    const found = pairs.find(p => p.status === 'fulfilled');
+    if (found) {
+      markSent(chat, found.value.url);
+      markSent(chat, found.value.fingerprint);
+      return found.value.pair;
+    }
+  }
+  return null;
+}
+
+export async function searchMetadinhaImages(theme = 'anime', type = 'random', chat = '') {
+  const queries = buildMetadinhaQueries(theme, type);
+
+  for (let round = 0; round < 2; round++) {
+    const { fresh, old } = await collectCandidates(queries, chat);
+    const pair = await findPair(fresh, chat);
+    if (pair) return pair;
+    // Última tentativa: aceita uma que já saiu, melhor que não mandar nada.
+    if (round === 1 && old.length) {
+      const again = await findPair(old, '');
+      if (again) return again;
+    }
   }
 
   throw new Error('Não encontrei um par de metadinhas compatível com esse tema. Tente outro tema.');

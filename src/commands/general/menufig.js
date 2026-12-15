@@ -8,6 +8,8 @@ export default {
 ┃
 ┃ 🖼️ *CRIAR*
 ┃ • .s — imagem, vídeo, GIF ou FIG
+┃   (vídeo com som: vem o som junto 🔊)
+┃ • .smudo — figurinha de vídeo sem o som
 ┃ • .brat — texto estilo Brat
 ┃
 ┃ 🏷️ *PERSONALIZAR*

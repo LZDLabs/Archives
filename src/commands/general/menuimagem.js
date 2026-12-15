@@ -10,19 +10,17 @@ export default {
     return reply(`╭━━━〔 🖼️💜 IMAGENS 〕━━━╮
 ┃
 ┃ 🖼️ *METADINHAS*
-┃ • ${p}metadinha mm <tema> — 👦 + 👦
-┃ • ${p}metadinha ff <tema> — 👧 + 👧
-┃ • ${p}metadinha mf <tema> — 👦 + 👧
-┃ • ${p}metadinha random <tema> — 🎲 Aleatório
+┃ • ${p}metadinha <tema> — par de metadinhas
+┃ • ${p}metadinha — tema surpresa 🎲
+┃ • ${p}metadinha temas — ver ideias de temas
 ┃
 ┃ 💡 *EXEMPLOS*
-┃ • ${p}metadinha mm anime
-┃ • ${p}metadinha ff dark
-┃ • ${p}metadinha mf cute
-┃ • ${p}metadinha random friends
+┃ • ${p}metadinha anime
+┃ • ${p}metadinha casal fofo — 💑
+┃ • ${p}metadinha amigos dark — 👦👦
+┃ • ${p}metadinha amigas sanrio — 👧👧
 ┃
-┃ 💜 As duas imagens são pesquisadas
-┃ com a mesma busca para formar um par.
+┃ 💜 Cada pedido traz um par diferente.
 ╰━━━━━━━━━━━━━━━━━━━━━━╯`);
   }
 };

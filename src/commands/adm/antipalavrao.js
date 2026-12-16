@@ -46,12 +46,12 @@ export default {
 
     const group=getGroup(chat);
     return reply(
-      '🤬 *ANTI-PALAVRÃO*\\n\\n' +
-      'Status: *' + (isAntiProfanityEnabled(chat) ? 'ATIVADO ✅' : 'DESATIVADO ❌') + '*\\n' +
-      'Modo: *' + String(group?.profanity_action || 'warn').toUpperCase() + '*\\n' +
-      'Aviso após: *' + Number(group?.profanity_warn_after || 5) + '* exclusões\\n' +
-      'Mute após: *' + Number(group?.profanity_mute_after || 3) + '* mutes\\n' +
-      'Tempo de mute: *' + Math.round(Number(group?.profanity_mute_seconds || 600)/60) + ' min*\\n\\n' +
+      '🤬 *ANTI-PALAVRÃO*\n\n' +
+      'Status: *' + (isAntiProfanityEnabled(chat) ? 'ATIVADO ✅' : 'DESATIVADO ❌') + '*\n' +
+      'Modo: *' + String(group?.profanity_action || 'warn').toUpperCase() + '*\n' +
+      'Aviso após: *' + Number(group?.profanity_warn_after || 5) + '* exclusões\n' +
+      'Mute após: *' + Number(group?.profanity_mute_after || 3) + '* mutes\n' +
+      'Tempo de mute: *' + Math.round(Number(group?.profanity_mute_seconds || 600)/60) + ' min*\n\n' +
       'Use *.antipalavrao on/off*, *.antipalavrao modo aviso/mute*, *.antipalavrao aviso 5* ou *.antipalavrao mute 3 10:00*.'
     );
   }

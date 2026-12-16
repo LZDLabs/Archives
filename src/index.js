@@ -13,6 +13,7 @@ import { getCommandReaction } from './config/reactions.js';
 import { getPermissionLevel, isOwnerMessage } from './core/permissions.js';
 import { scheduleSupabaseSync } from './services/supabase-persistence.js';
 import { hasFpsGame, handleFpsInput } from './services/fps/session.js';
+import { observeGroupMessage } from './services/sds-ai.js';
 
 function isTerminalWriteError(error) { const code = String(error?.code || '').toUpperCase(); const errno = Number(error?.errno); return code === 'EPIPE' || code === 'EDQUOT' || errno === -32 || errno === -122; }
 function handleStdIOError(error) { if (isTerminalWriteError(error)) return; try { process.stderr.write(`[STDIO] ${error?.message || 'erro de escrita'}\n`); } catch {} }
@@ -313,6 +314,8 @@ async function startBot() {
       }
       try { await handleAfk(sock, message, effectiveSender, sender, pairingPhone, isGroup, reply, !isAfkToggle); } catch (error) { logger.debug({ err: error }, 'Falha ao processar AFK.'); }
       if (isGroup && !message.key.fromMe && !isAfkToggle && !['sds','antipalavrao','antipalavras'].includes(parsedCommandName)) { try { const moderated = await moderateGroupMessage({ sock, chat, message, sender: effectiveSender }); if (moderated?.moderated) continue; } catch (error) { logError('❌ ERRO NO SISTEMA DE SEGURANÇA', [`👥 Grupo: ${chat}`, `👤 Usuário: ${displayJid(effectiveSender)}`, `💥 ${error?.message || 'Erro desconhecido'}`]); } }
+      // SDS com IA (regras do grupo e brigas): roda em segundo plano, não atrasa os comandos.
+      if (isGroup && !message.key.fromMe && text) observeGroupMessage({ sock, chat, message, sender: effectiveSender, text, userName, prefix: config.bot.prefix }).catch(error => logger.debug({ err: error }, 'SDS-IA falhou.'));
       // Togi FPS: com partida aberta, os números dos botões (ex.: 225) controlam o jogo sem prefixo.
       if (!text.startsWith(config.bot.prefix) && hasFpsGame(chat, effectiveSender)) { try { if (await handleFpsInput({ sock, chat, sender: effectiveSender, message, text, prefix: config.bot.prefix })) continue; } catch (error) { logError('❌ ERRO NO TOGI FPS', [`👥 Grupo: ${displayChat(chat, isGroup)}`, `💥 ${error?.message || 'Erro desconhecido'}`]); continue; } }
       if (!text.startsWith(config.bot.prefix) && isTogiActive(chat, effectiveSender)) { try { const answer = await askTogi(chat, effectiveSender, text, userName); if (answer) await reply(answer); } catch (error) { logError('❌ ERRO NA TOGI AI', [`👤 Usuário: ${userName || displayJid(effectiveSender)}`, `👥 Grupo: ${displayChat(chat, isGroup)}`, `💥 ${error?.message || 'Erro desconhecido'}`]); if (error?.name !== 'AbortError') await reply('❌ A Togi AI está indisponível no momento. Tente novamente em instantes.'); } continue; }

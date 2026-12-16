@@ -23,18 +23,72 @@ const DEFAULT_WORDS = [
 
 function normalize(value) {
   return String(value || '')
-    .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
     .replace(/[@4]/g, 'a').replace(/3/g, 'e').replace(/[1!|]/g, 'i')
     .replace(/0/g, 'o').replace(/[5$]/g, 's').replace(/7/g, 't')
-    .replace(/8/g, 'b').replace(/9/g, 'g').replace(/(.)\1{2,}/g, '$1');
+    .replace(/8/g, 'b').replace(/9/g, 'g');
 }
 
+// Letras repetidas viram uma só dos DOIS lados (texto e lista):
+// "porrrra" e "porra" viram "pora" e batem; antes "porrrra" escapava.
+const squeeze = value => value.replace(/(.)\1+/g, '$1');
+
 function compact(value) { return normalize(value).replace(/[^a-z0-9]+/g, ''); }
+
+// Quebra a mensagem em palavras limpas. Junta letras soltas seguidas
+// ("p o r r a" -> "porra") e remove pontuação de dentro ("p.o.r.r.a").
+export function tokenize(text) {
+  const raw = String(text || '').split(/[\s,;]+/)
+    .map(t => normalize(t.replace(/[!?.,;:…]+$/u, '')).replace(/[^a-z0-9]+/g, ''))
+    .filter(Boolean);
+  const tokens = [];
+  let letters = '';
+  for (const token of raw) {
+    if (token.length === 1) { letters += token; continue; }
+    if (letters) { tokens.push(letters); letters = ''; }
+    tokens.push(token);
+  }
+  if (letters) tokens.push(letters);
+  return tokens.map(squeeze);
+}
+
+// Variações aceitas no fim da palavra (plural, diminutivo, aumentativo...).
+const SUFFIXES = new Set(['s', 'es', 'inho', 'inha', 'inhos', 'inhas', 'zinho', 'zinha', 'ao', 'oes', 'ona', 'ada', 'ado', 'agem', 'ice'].map(squeeze));
+
+// Diminutivo/aumentativo que troca a vogal final: merda -> merdinha.
+const STEM_SUFFIXES = new Set(['inho', 'inha', 'inhos', 'inhas', 'zinho', 'zinha', 'ona', 'ice'].map(squeeze));
+
+function matchesWord(token, word) {
+  if (token === word) return true;
+  if (word.length < 4) return false;
+  if (token.startsWith(word) && SUFFIXES.has(token.slice(word.length))) return true;
+  const stem = word.replace(/[aoe]$/, '');
+  return stem.length >= 3 && stem !== word && token.startsWith(stem) && STEM_SUFFIXES.has(token.slice(stem.length));
+}
+
+// Procura palavras/frases da lista como PALAVRAS INTEIRAS.
+// Antes procurava "dentro" do texto todo grudado: "computador", "disputa"
+// e "deputado" eram apagados por conter "puta".
+export function findBadWord(text, words) {
+  const tokens = tokenize(text);
+  if (!tokens.length) return null;
+  const joined = ` ${tokens.join(' ')} `;
+  for (const entry of words) {
+    const parts = tokenize(entry);
+    if (!parts.length) continue;
+    if (parts.length > 1) {
+      if (joined.includes(` ${parts.join(' ')} `)) return parts.join(' ');
+      continue;
+    }
+    if (tokens.some(token => matchesWord(token, parts[0]))) return parts[0];
+  }
+  return null;
+}
 
 function readCustomWords(group) {
   try {
     const words = JSON.parse(group?.profanity_words || '[]');
-    return Array.isArray(words) ? words.map(compact).filter(Boolean) : [];
+    return Array.isArray(words) ? words.map(w => String(w || '').trim()).filter(Boolean) : [];
   } catch { return []; }
 }
 
@@ -49,20 +103,14 @@ export function setAntiProfanity(chat, enabled) {
 }
 
 export function setCustomWords(chat, words) {
-  if (chat) updateGroup(chat, { profanity_words: JSON.stringify([...new Set((words || []).map(compact).filter(Boolean))]) });
+  if (chat) updateGroup(chat, { profanity_words: JSON.stringify([...new Set((words || []).map(w => String(w || '').replace(/\s+/g, ' ').trim().toLowerCase()).filter(Boolean))]) });
 }
 
 export function getCustomWords(chat) { return readCustomWords(getGroup(chat)); }
 
 export function findProfanity(text, chat) {
   if (!isAntiProfanityEnabled(chat)) return null;
-  const normalized = compact(text);
-  if (!normalized) return null;
-  for (const word of getWords(chat)) {
-    const compactWord = compact(word);
-    if (compactWord.length <= 2 ? normalized === compactWord : normalized.includes(compactWord)) return compactWord;
-  }
-  return null;
+  return findBadWord(text, getWords(chat));
 }
 
 function normalizeJid(jid) {
@@ -132,4 +180,4 @@ export async function moderateProfanity({ sock, chat, message }) {
   }
 }
 
-export default { isAntiProfanityEnabled, setAntiProfanity, setCustomWords, getCustomWords, findProfanity, moderateProfanity };
+export default { isAntiProfanityEnabled, setAntiProfanity, setCustomWords, getCustomWords, findProfanity, findBadWord, moderateProfanity };

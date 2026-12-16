@@ -137,8 +137,55 @@ async function cut(sharp, buffer, region) {
   return sharp(buffer).extract(region).jpeg({ quality: 92 }).toBuffer();
 }
 
-// Aceita metadinha lado a lado (2:1) ou uma em cima da outra (1:2).
-// Cada metade precisa ser mais ou menos quadrada, para não cortar foto comum.
+// Procura a "emenda" entre as duas fotos perto do meio da imagem: ou uma
+// borda forte (cor muda de repente de cima a baixo) ou uma faixa lisa (o
+// espaço entre as fotos). Imagem comum (um personagem só, uma cena) não tem
+// isso, e aí NÃO cortamos — antes cortava no meio e saía cabeça/barriga.
+async function findSeam(sharp, buffer, width) {
+  const W = Math.min(400, width);
+  const { data, info } = await sharp(buffer).resize({ width: W }).greyscale().raw().toBuffer({ resolveWithObject: true });
+  const w = info.width, h = info.height;
+  const px = (x, y) => data[y * w + x];
+
+  const diff = new Array(w).fill(0); // diferença média entre coluna x-1 e x
+  const flat = new Array(w).fill(0); // desvio da coluna (0 = coluna lisa)
+  for (let x = 0; x < w; x++) {
+    let sum = 0, sumSq = 0, d = 0;
+    for (let y = 0; y < h; y++) {
+      const v = px(x, y);
+      sum += v; sumSq += v * v;
+      if (x > 0) d += Math.abs(v - px(x - 1, y));
+    }
+    diff[x] = d / h;
+    flat[x] = Math.sqrt(Math.max(0, sumSq / h - (sum / h) ** 2));
+  }
+  const sorted = [...diff].slice(1).sort((a, b) => a - b);
+  const baseline = sorted[Math.floor(sorted.length / 2)] || 1;
+  const from = Math.floor(w * 0.44), to = Math.ceil(w * 0.56);
+
+  // 1) faixa lisa (espaço entre as fotos), com conteúdo dos dois lados.
+  let run = null;
+  for (let x = from; x <= to; x++) {
+    if (flat[x] < 4) {
+      if (!run) run = { start: x, end: x }; else run.end = x;
+    } else if (run) break;
+  }
+  if (run && flat[Math.max(0, run.start - 3)] > 12 && flat[Math.min(w - 1, run.end + 3)] > 12) {
+    const scale = width / w;
+    return { left: Math.round(run.start * scale), right: Math.round((run.end + 1) * scale), kind: 'faixa' };
+  }
+
+  // 2) borda forte: a coluna da emenda destoa muito das outras.
+  let best = -1, bestDiff = 0;
+  for (let x = from; x <= to; x++) if (diff[x] > bestDiff) { bestDiff = diff[x]; best = x; }
+  if (best > 0 && bestDiff >= Math.max(18, baseline * 4)) {
+    const cut = Math.round(best * width / w);
+    return { left: cut, right: cut, kind: 'borda' };
+  }
+  return null;
+}
+
+// Aceita só metadinha lado a lado (2:1) com emenda visível no meio.
 export async function splitMatchingPair(image) {
   try {
     const sharpModule = await import('sharp');
@@ -148,32 +195,26 @@ export async function splitMatchingPair(image) {
     const width = Number(metadata.width || 0);
     const height = Number(metadata.height || 0);
     const ratio = width / height;
+    if (height < 150 || ratio < 1.75 || ratio > 2.3) return null;
 
-    if (ratio >= 1.6 && ratio <= 2.5 && height >= 150) {
-      const half = Math.floor(width / 2);
-      const pair = await Promise.all([
-        cut(sharp, image.buffer, { left: 0, top: 0, width: half, height }),
-        cut(sharp, image.buffer, { left: half, top: 0, width: width - half, height })
-      ]);
-      return pair.map(buffer => ({ buffer, mimeType: 'image/jpeg', sourceUrl: image.url }));
-    }
+    const seam = await findSeam(sharp, image.buffer, width);
+    if (!seam) return null;
 
-    if (ratio >= 0.4 && ratio <= 0.625 && width >= 150) {
-      const half = Math.floor(height / 2);
-      const pair = await Promise.all([
-        cut(sharp, image.buffer, { left: 0, top: 0, width, height: half }),
-        cut(sharp, image.buffer, { left: 0, top: half, width, height: height - half })
-      ]);
-      return pair.map(buffer => ({ buffer, mimeType: 'image/jpeg', sourceUrl: image.url }));
-    }
+    const halves = [
+      { left: 0, top: 0, width: seam.left, height },
+      { left: seam.right, top: 0, width: width - seam.right, height }
+    ];
+    // Cada lado precisa ser praticamente quadrado (formato de foto de perfil).
+    if (halves.some(r => r.width / height < 0.82 || r.width / height > 1.22)) return null;
 
-    return null;
+    const pair = await Promise.all(halves.map(region => cut(sharp, image.buffer, region)));
+    return pair.map(buffer => ({ buffer, mimeType: 'image/jpeg', sourceUrl: image.url }));
   } catch {
     return null;
   }
 }
 
-const looksLikePair = (w, h) => !w || !h || (w / h >= 1.6 && w / h <= 2.5) || (w / h >= 0.4 && w / h <= 0.625);
+const looksLikePair = (w, h) => !w || !h || (w / h >= 1.75 && w / h <= 2.3);
 
 // DuckDuckGo devolve JSON com largura/altura: dá para filtrar antes de baixar.
 async function searchDuckDuckGo(query, page = 0) {

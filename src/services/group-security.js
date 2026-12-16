@@ -1,5 +1,5 @@
 import { getGroup, getSecurityStrike, incrementSecurityStrike, setGroupMute, updateGroup } from '../database/index.js';
-import { findProfanity } from './anti-palavrao.js';
+import { findBadWord, findProfanity } from './anti-palavrao.js';
 import { getPermissionLevel } from '../core/permissions.js';
 import { getText } from '../utils/message.js';
 
@@ -20,19 +20,14 @@ function compact(value) {
 function readWords(group) {
   try {
     const words = JSON.parse(group?.sds_words || '[]');
-    return Array.isArray(words) ? words.map(compact).filter(Boolean) : [];
+    return Array.isArray(words) ? words.map(w => String(w || '').trim()).filter(Boolean) : [];
   } catch {
     return [];
   }
 }
 
 function findSdsWord(text, group) {
-  const normalized = compact(text);
-  if (!normalized) return null;
-  for (const word of readWords(group)) {
-    if (word.length <= 2 ? normalized === word : normalized.includes(word)) return word;
-  }
-  return null;
+  return findBadWord(text, readWords(group));
 }
 
 function parseDuration(value) {
@@ -49,7 +44,7 @@ function normalizeAction(value) {
   return String(value || '').toLowerCase() === 'mute' ? 'mute' : 'warn';
 }
 
-function botAdmin(sock, chat) {
+export function botAdmin(sock, chat) {
   return sock.groupMetadata(chat).then(metadata => {
     const ids = [sock?.user?.id, sock?.user?.jid, sock?.user?.phoneNumber]
       .map(value => compact(value))
@@ -63,7 +58,7 @@ function botAdmin(sock, chat) {
   }).catch(() => false);
 }
 
-function settingsFor(group, kind) {
+export function settingsFor(group, kind) {
   const sds = kind === 'sds';
   return {
     action: normalizeAction(group?.[sds ? 'sds_action' : 'profanity_action']),
@@ -87,7 +82,7 @@ export function isSdsEnabled(chat) {
 }
 
 export function setSdsWords(chat, words) {
-  const cleaned = [...new Set((words || []).map(compact).filter(Boolean))].slice(0, 200);
+  const cleaned = [...new Set((words || []).map(w => String(w || '').replace(/\s+/g, ' ').trim().toLowerCase()).filter(Boolean))].slice(0, 200);
   updateGroup(chat, { sds_words: JSON.stringify(cleaned) });
   return cleaned;
 }
@@ -168,15 +163,15 @@ export async function moderateGroupMessage({ sock, chat, message, sender }) {
 
   const label = kind === 'sds' ? 'SDS' : 'ANTI-PALAVRÃO';
   let notice =
-    '🚨 *' + label + '*\\n\\n' +
-    '❌ Mensagem removida.\\n' +
+    '🚨 *' + label + '*\n\n' +
+    '❌ Mensagem removida.\n' +
     '📌 Motivo: ' + (kind === 'sds'
       ? 'uma palavra configurada pelo administrador foi detectada.'
       : 'um palavrão foi detectado.') +
-    '\\n⚠️ Infrações detectadas: *' + count + '*';
+    '\n⚠️ Infrações detectadas: *' + count + '*';
 
-  if (muted) notice += '\\n🔇 Você recebeu um mute automático por *' + Math.ceil(settings.muteSeconds / 60) + ' min*.';
-  if (warning) notice += '\\n\\n⚠️ *AVISO:* o limite configurado pelo ADM foi atingido.';
+  if (muted) notice += '\n🔇 Você recebeu um mute automático por *' + Math.ceil(settings.muteSeconds / 60) + ' min*.';
+  if (warning) notice += '\n\n⚠️ *AVISO:* o limite configurado pelo ADM foi atingido.';
 
   try {
     await sock.sendMessage(chat, {

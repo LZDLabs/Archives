@@ -26,6 +26,7 @@ export class MistralError extends Error {
 export function explainMistralError(error) {
   const kind = error?.kind;
   if (kind === 'sem-chave') return 'a chave da Mistral (MISTRAL_API_KEY) não está no .env do servidor.';
+  if (kind === 'plano') return 'a conta da Mistral não tem plano ativo para a API. Ative um plano (o "Experiment" é grátis) em console.mistral.ai.';
   if (kind === 'chave') return 'a chave da Mistral foi recusada (inválida ou apagada). Gere outra no painel da Mistral.';
   if (kind === 'limite') return 'muitas mensagens ao mesmo tempo (limite da Mistral). Tenta de novo em alguns segundos.';
   if (kind === 'tempo') return 'a Mistral demorou demais para responder.';
@@ -59,6 +60,7 @@ async function requestOnce(body, timeoutMs) {
   if (!response.ok) {
     const details = data?.error?.message || data?.message || data?.detail || `HTTP ${response.status}`;
     const status = response.status;
+    if (status === 402 || /subscription|billing|plan/i.test(details)) throw new MistralError(`Mistral: ${details}`, { status, kind: 'plano' });
     if (status === 401 || status === 403) throw new MistralError(`Mistral recusou a chave: ${details}`, { status, kind: 'chave' });
     if (status === 429) {
       const wait = Number(response.headers.get('retry-after')) * 1000 || 0;

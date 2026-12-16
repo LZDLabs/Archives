@@ -1,4 +1,5 @@
 import { getTogiAIConfig } from './togi-ai-config.js';
+import { mistralChat } from './mistral-client.js';
 
 const sessions = new Map();
 const pendingRequests = new Set();
@@ -75,65 +76,15 @@ function buildSystemPrompt(userName, userId) {
 
 async function askMistralTogi(history, text, userName, userId) {
   const config = getTogiAIConfig();
-  const apiKey = String(config.mistral.apiKey || '').trim();
-  const model = String(config.mistral.model || '').trim();
-
-  if (!apiKey) throw new Error('MISTRAL_API_KEY não configurada.');
-  if (!model) throw new Error('MISTRAL_MODEL não configurado.');
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30000);
-  timer.unref?.();
-
-  try {
-    const response = await fetch('https://api.mistral.ai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`
-      },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: 'system', content: buildSystemPrompt(userName, userId) },
-          ...history.map(item => ({
-            role: item.role,
-            content: item.text
-          })),
-          { role: 'user', content: text }
-        ],
-        temperature: config.temperature,
-        max_tokens: config.maxTokens,
-        stream: false
-      }),
-      signal: controller.signal
-    });
-
-    const data = await response.json().catch(() => ({}));
-
-    if (!response.ok) {
-      const details = data?.error?.message || data?.message || `HTTP ${response.status}`;
-      throw new Error(`Mistral: ${details}`);
-    }
-
-    const content = data?.choices?.[0]?.message?.content;
-    const answer = Array.isArray(content)
-      ? content.map(part => typeof part === 'string' ? part : part?.text || '').join('').trim()
-      : String(content || '').trim();
-
-    if (!answer) {
-      throw new Error('Mistral não retornou texto.');
-    }
-
-    return answer;
-  } catch (error) {
-    if (error?.name === 'AbortError') {
-      throw new Error('Mistral demorou mais de 30000ms para responder.');
-    }
-    throw error;
-  } finally {
-    clearTimeout(timer);
-  }
+  return mistralChat({
+    messages: [
+      { role: 'system', content: buildSystemPrompt(userName, userId) },
+      ...history.map(item => ({ role: item.role, content: item.text })),
+      { role: 'user', content: text }
+    ],
+    temperature: config.temperature,
+    max_tokens: config.maxTokens
+  }, { timeoutMs: 30000, label: 'Togi AI' });
 }
 
 export async function askTogi(chat, sender, text, userName = 'Usuário') {

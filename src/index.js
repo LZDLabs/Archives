@@ -7,6 +7,7 @@ import { loadCommands } from './core/command-loader.js';
 import { ensureUser, ensureGroup, isGroupMuted, isSoAdmEnabled, updateGroup, clearExpiredMutes, clearAllSoAdm, clearAllGroupMutes, getScheduledGroups } from './database/index.js';
 import { getText, getSender, getName } from './utils/message.js';
 import { askTogi, isTogiActive } from './services/togi-ai.js';
+import { explainMistralError } from './services/mistral-client.js';
 import { getAfk, clearAfk } from './services/afk-store.js';
 import { moderateGroupMessage } from './services/group-security.js';
 import { getCommandReaction } from './config/reactions.js';
@@ -14,6 +15,7 @@ import { getPermissionLevel, isOwnerMessage } from './core/permissions.js';
 import { scheduleSupabaseSync } from './services/supabase-persistence.js';
 import { hasFpsGame, handleFpsInput } from './services/fps/session.js';
 import { observeGroupMessage } from './services/sds-ai.js';
+import { queueSendsPerChat } from './utils/send-queue.js';
 
 function isTerminalWriteError(error) { const code = String(error?.code || '').toUpperCase(); const errno = Number(error?.errno); return code === 'EPIPE' || code === 'EDQUOT' || errno === -32 || errno === -122; }
 function handleStdIOError(error) { if (isTerminalWriteError(error)) return; try { process.stderr.write(`[STDIO] ${error?.message || 'erro de escrita'}\n`); } catch {} }
@@ -205,6 +207,7 @@ async function startBot() {
   let scheduleTimer = null;
   const sock = makeWASocket({ version, auth: state, logger, printQRInTerminal: false, browser: Browsers.ubuntu('Chrome'), markOnlineOnConnect: false, emitOwnEvents: false, syncFullHistory: false, keepAliveIntervalMs: 20000, connectTimeoutMs: 30000, defaultQueryTimeoutMs: 60000, retryRequestDelayMs: 250, maxMsgRetryCount: 3, shouldSyncHistoryMessage: () => false, getMessage: async key => messageCache.get(key.id)?.message || undefined });
   sock.ev.on('creds.update', saveCreds);
+  queueSendsPerChat(sock);
   const pairingPhone = normalizePhone(config.connection.pairingPhone);
   let pairingRequested = false;
   let connectionClosed = false;
@@ -228,7 +231,7 @@ async function startBot() {
     }
   }
 
-  logInfo(`🚀 ${config.bot.name} iniciando`, [`📦 ${commands.size} comandos carregados`, `🗃️ Banco: ${process.env.DATABASE_PATH || './data/togi.sqlite'}`, '🛡️ Anti-palavrão: DESATIVADO']);
+  logInfo(`🚀 ${config.bot.name} iniciando`, [`📦 ${commands.size} comandos carregados`, `🗃️ Banco: ${process.env.DATABASE_PATH || './data/togi.sqlite'}`, '🛡️ Anti-palavrão: liga por grupo com .antipalavrao on']);
 
   // Solicita o código somente quando o WhatsApp emite o primeiro QR.
   // NÃO usar o evento "connecting": ele dispara antes do handshake, e o
@@ -298,7 +301,7 @@ async function startBot() {
       if (isSelfMessage(message, sock, pairingPhone)) continue;
       ensureUser(effectiveSender, userName); if (isGroup) ensureGroup(chat);
       if (logEveryMessage) logInfo('💬 NOVA MENSAGEM', [`👤 Usuário: ${userName || 'desconhecido'} (${displayJid(effectiveSender)})`, `👥 Grupo: ${displayChat(chat, isGroup)}`, `📝 Mensagem: ${text || '[sem texto]'}`]);
-      const reply = async (content, options = {}) => { const payload = { text: String(content), ...options }; try { if (message.key.fromMe) return await withTimeout(sock.sendMessage(chat, payload), 30000, 'Envio da mensagem'); return await withTimeout(sock.sendMessage(chat, payload, { quoted: message }), 30000, 'Envio da mensagem'); } catch (error) { logError('❌ FALHA AO ENVIAR RESPOSTA', [`👥 Grupo: ${displayChat(chat, isGroup)}`, `💥 ${error?.message || 'Erro desconhecido'}`]); return null; } };
+      const reply = async (content, options = {}) => { const payload = { text: String(content), ...options }; try { if (message.key.fromMe) return await sock.sendMessage(chat, payload); return await sock.sendMessage(chat, payload, { quoted: message }); } catch (error) { logError('⚠️ RESPOSTA FALHOU, TENTANDO DE NOVO', [`👥 Grupo: ${displayChat(chat, isGroup)}`, `💥 ${error?.message || 'Erro desconhecido'}`]); try { return await sock.sendMessage(chat, payload); } catch (retryError) { logError('❌ FALHA AO ENVIAR RESPOSTA', [`👥 Grupo: ${displayChat(chat, isGroup)}`, `💥 ${retryError?.message || 'Erro desconhecido'}`]); return null; } } };
       let parsedCommandName = ''; if (text.startsWith(config.bot.prefix)) { const body = text.slice(config.bot.prefix.length).trim(); parsedCommandName = body.split(/\s+/)[0]?.toLowerCase() || ''; }
       const isAfkToggle = parsedCommandName === 'afk' || parsedCommandName === 'ausente';
       if (isGroup && isGroupMuted(chat, effectiveSender)) { try { await sock.sendMessage(chat, { delete: message.key }); } catch (error) { logger.debug({ err: error }, 'Não foi possível apagar mensagem de usuário mutado.'); } const now = Date.now(); const key = chat + '::' + effectiveSender; const previous = mutedFloodState.get(key) || { lastNotice: 0, attempts: 0 }; previous.attempts += 1; if (now - previous.lastNotice >= 15000) { previous.lastNotice = now; try { await sock.sendMessage(chat, { text: '🔇 @' + effectiveSender.split('@')[0] + ' está em castigo/mute e não pode enviar mensagens agora. Pare de floodar o grupo.', mentions: [effectiveSender] }); } catch {} } mutedFloodState.set(key, previous); if (mutedFloodState.size > 500) mutedFloodState.delete(mutedFloodState.keys().next().value); continue; }
@@ -318,7 +321,7 @@ async function startBot() {
       if (isGroup && !message.key.fromMe && text) observeGroupMessage({ sock, chat, message, sender: effectiveSender, text, userName, prefix: config.bot.prefix }).catch(error => logger.debug({ err: error }, 'SDS-IA falhou.'));
       // Togi FPS: com partida aberta, os números dos botões (ex.: 225) controlam o jogo sem prefixo.
       if (!text.startsWith(config.bot.prefix) && hasFpsGame(chat, effectiveSender)) { try { if (await handleFpsInput({ sock, chat, sender: effectiveSender, message, text, prefix: config.bot.prefix })) continue; } catch (error) { logError('❌ ERRO NO TOGI FPS', [`👥 Grupo: ${displayChat(chat, isGroup)}`, `💥 ${error?.message || 'Erro desconhecido'}`]); continue; } }
-      if (!text.startsWith(config.bot.prefix) && isTogiActive(chat, effectiveSender)) { try { const answer = await askTogi(chat, effectiveSender, text, userName); if (answer) await reply(answer); } catch (error) { logError('❌ ERRO NA TOGI AI', [`👤 Usuário: ${userName || displayJid(effectiveSender)}`, `👥 Grupo: ${displayChat(chat, isGroup)}`, `💥 ${error?.message || 'Erro desconhecido'}`]); if (error?.name !== 'AbortError') await reply('❌ A Togi AI está indisponível no momento. Tente novamente em instantes.'); } continue; }
+      if (!text.startsWith(config.bot.prefix) && isTogiActive(chat, effectiveSender)) { try { const answer = await askTogi(chat, effectiveSender, text, userName); if (answer) await reply(answer); } catch (error) { logError('❌ ERRO NA TOGI AI', [`👤 Usuário: ${userName || displayJid(effectiveSender)}`, `👥 Grupo: ${displayChat(chat, isGroup)}`, `💥 ${error?.message || 'Erro desconhecido'}`]); if (error?.name !== 'AbortError') await reply(`❌ A Togi AI não conseguiu responder agora: ${explainMistralError(error)}`); } continue; }
       if (!text.startsWith(config.bot.prefix)) continue;
       const body = text.slice(config.bot.prefix.length).trim(); if (!body) continue;
       const words = body.split(/\s+/); let name = words[0]?.toLowerCase() || ''; let args = words.slice(1); let command = commands.get(name);

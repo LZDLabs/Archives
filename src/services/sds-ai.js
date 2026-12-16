@@ -78,7 +78,7 @@ async function askModerator(rules, lines, wantRules, wantFights) {
     temperature: 0.1,
     max_tokens: 600,
     response_format: { type: 'json_object' }
-  }, { timeoutMs: 30000, label: 'SDS' });
+  }, { timeoutMs: 30000, label: 'SDS', light: true });
   const json = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
   return {
     violations: Array.isArray(json?.violacoes) ? json.violacoes : [],

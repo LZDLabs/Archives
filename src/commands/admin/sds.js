@@ -1,9 +1,9 @@
 import { getPermissionLevel } from '../../core/permissions.js';
 import { ensureGroup, getGroup, updateGroup } from '../../database/index.js';
 import { getAiSettings, getGroupRules } from '../../services/sds-ai.js';
-import { getTogiAIConfig } from '../../services/togi-ai-config.js';
+import { getAIProviders } from '../../services/togi-ai-config.js';
 
-const noKeyWarning = () => (String(getTogiAIConfig().mistral.apiKey || '').trim() ? '' : '\n\n❌ *Atenção:* a chave da Mistral (MISTRAL_API_KEY) não está no .env do servidor. Sem ela a IA não funciona.');
+const noKeyWarning = () => getAIProviders().length ? '' : '\n\n❌ *Atenção:* nenhuma chave de IA no .env do servidor (ex.: GROQ_API_KEY, grátis em console.groq.com/keys). Sem ela a IA não funciona.';
 import { configureSecurity, getSdsWords, isSdsEnabled, setSdsEnabled, setSdsWords, parseSecurityDuration } from '../../services/group-security.js';
 
 export default {

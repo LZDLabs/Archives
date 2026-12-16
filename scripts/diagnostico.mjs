@@ -1,24 +1,23 @@
 // Diagnóstico rápido: node scripts/diagnostico.mjs
 import 'dotenv/config';
-import { mistralChat, explainMistralError } from '../src/services/mistral-client.js';
-import { getTogiAIConfig } from '../src/services/togi-ai-config.js';
+import { testAIProvider, explainMistralError } from '../src/services/mistral-client.js';
+import { getAIProviders } from '../src/services/togi-ai-config.js';
 
 const line = () => console.log('━'.repeat(40));
-const config = getTogiAIConfig();
-const key = String(config.mistral.apiKey || '');
+const providers = getAIProviders();
 
 line();
-console.log('🤖 TOGI AI (Mistral)');
-console.log(`Chave no .env: ${key ? `SIM (${key.slice(0, 6)}…, ${key.length} caracteres)` : 'NÃO ❌'}`);
-console.log(`Modelo: ${config.mistral.model}`);
-if (key) {
+console.log('🤖 TOGI AI');
+if (!providers.length) console.log('Nenhuma chave de IA no .env ❌ (coloque GROQ_API_KEY — grátis em console.groq.com/keys)');
+for (const [i, ai] of providers.entries()) {
+  console.log(`${i === 0 ? 'Principal' : 'Reserva'}: ${ai.name} (${ai.keyEnv}: ${ai.apiKey.slice(0, 6)}…, ${ai.apiKey.length} caracteres) · modelo ${ai.model} · SDS ${ai.lightModel}`);
   const started = Date.now();
   try {
-    const answer = await mistralChat({ messages: [{ role: 'user', content: 'Responda só: ok' }], max_tokens: 5 }, { label: 'diagnóstico' });
-    console.log(`Teste real: ✅ respondeu "${answer}" em ${Date.now() - started}ms`);
+    const answer = await testAIProvider(ai);
+    console.log(`  Teste real: ✅ respondeu "${answer}" em ${Date.now() - started}ms`);
   } catch (error) {
-    console.log(`Teste real: ❌ ${error.message}`);
-    console.log(`Explicação: ${explainMistralError(error)}`);
+    console.log(`  Teste real: ❌ ${error.message}`);
+    console.log(`  Explicação: ${explainMistralError(error)}`);
   }
 }
 

@@ -262,6 +262,7 @@ async function analyze(sock, chat) {
     const lines = context.map(m => `[${m.id}]${pendingIds.has(m.id) ? ' (NOVA)' : ''} ${m.name}: ${m.text.replace(/\s+/g, ' ').slice(0, 300)}`);
 
     const result = await askModerator(rules, lines, wantRules, settings.fights);
+    log(`análise de ${pending.length} msg(s): briga nível ${result.fight.level}, ${result.violations.length} violação(ões)`);
 
     if (wantRules) {
       for (const v of result.violations.slice(0, 5)) {

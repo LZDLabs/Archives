@@ -1,6 +1,9 @@
 import { getPermissionLevel } from '../../core/permissions.js';
 import { ensureGroup, getGroup, updateGroup } from '../../database/index.js';
 import { getAiSettings, getGroupRules } from '../../services/sds-ai.js';
+import { getTogiAIConfig } from '../../services/togi-ai-config.js';
+
+const noKeyWarning = () => (String(getTogiAIConfig().mistral.apiKey || '').trim() ? '' : '\n\n❌ *Atenção:* a chave da Mistral (MISTRAL_API_KEY) não está no .env do servidor. Sem ela a IA não funciona.');
 import { configureSecurity, getSdsWords, isSdsEnabled, setSdsEnabled, setSdsWords, parseSecurityDuration } from '../../services/group-security.js';
 
 export default {
@@ -49,7 +52,7 @@ export default {
         updateGroup(chat, { sds_ai_rules: flag });
         if (!flag) return reply('🤖 IA das regras: *DESLIGADA ❌*');
         const rules = await getGroupRules(sock, chat);
-        return reply('🤖 IA das regras: *LIGADA ✅*\n\n' + (rules.length > 10
+        return reply('🤖 IA das regras: *LIGADA ✅*' + noKeyWarning() + '\n\n' + (rules.length > 10
           ? '📜 Vou usar as regras da *descrição do grupo* (e do .setregras). Veja com *.sds regras*.'
           : '⚠️ Não achei regras na descrição do grupo nem no *.setregras*. Escreva as regras lá para a IA funcionar.'));
       }
@@ -74,7 +77,7 @@ export default {
       const flag = onOff(opt);
       if (flag !== null) {
         updateGroup(chat, { sds_ai_fights: flag });
-        return reply('🥊 Detector de brigas: *' + (flag ? 'LIGADO ✅' : 'DESLIGADO ❌') + '*' + (flag ? '\n\nSe a IA detectar briga, eu fecho o grupo (preciso ser ADM).' : ''));
+        return reply('🥊 Detector de brigas: *' + (flag ? 'LIGADO ✅' : 'DESLIGADO ❌') + '*' + (flag ? '\n\nSe a IA detectar briga, eu fecho o grupo (preciso ser ADM).' + noKeyWarning() : ''));
       }
       if (opt === 'tempo') {
         const minutes = Math.trunc(Number(args?.[2]));

@@ -23,7 +23,7 @@ export default {
 └ .gamestats
 
 🎯 *JOGOS RÁPIDOS*
-├ .8ball pergunta
+├ .8ball pergunta (sim/não, quem, quando, A ou B…)
 ├ .dado
 └ .coin
 

@@ -86,7 +86,7 @@ function resolveVideoUrl(video) {
   throw new Error('URL do vídeo do YouTube inválida.');
 }
 
-async function transcodeToMp3(inputPath) {
+export async function transcodeToMp3(inputPath) {
   if (!ffmpegPath) throw new Error('FFmpeg não foi encontrado.');
 
   const outputPath = path.join(
@@ -152,7 +152,7 @@ const YTDLP_CLIENTS = String(process.env.YTDLP_CLIENTS || 'web_safari,default,mw
 const YTDLP_ATTEMPT_TIMEOUT_MS = 40000;
 let workingClient = null;
 
-function findYtDlp() {
+export function findYtDlp() {
   const dirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
   for (const candidate of [process.env.YTDLP_PATH, ...dirs.map(dir => path.join(dir, 'yt-dlp'))]) {
     if (!candidate) continue;

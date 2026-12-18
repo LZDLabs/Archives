@@ -16,6 +16,7 @@ import { scheduleSupabaseSync } from './services/supabase-persistence.js';
 import { hasFpsGame, handleFpsInput } from './services/fps/session.js';
 import { observeGroupMessage } from './services/sds-ai.js';
 import { queueSendsPerChat } from './utils/send-queue.js';
+import { startYtDlpAutoUpdate } from './services/music/ytdlp-update.js';
 
 function isTerminalWriteError(error) { const code = String(error?.code || '').toUpperCase(); const errno = Number(error?.errno); return code === 'EPIPE' || code === 'EDQUOT' || errno === -32 || errno === -122; }
 function handleStdIOError(error) { if (isTerminalWriteError(error)) return; try { process.stderr.write(`[STDIO] ${error?.message || 'erro de escrita'}\n`); } catch {} }
@@ -208,6 +209,7 @@ async function startBot() {
   const sock = makeWASocket({ version, auth: state, logger, printQRInTerminal: false, browser: Browsers.ubuntu('Chrome'), markOnlineOnConnect: false, emitOwnEvents: false, syncFullHistory: false, keepAliveIntervalMs: 20000, connectTimeoutMs: 30000, defaultQueryTimeoutMs: 60000, retryRequestDelayMs: 250, maxMsgRetryCount: 3, shouldSyncHistoryMessage: () => false, getMessage: async key => messageCache.get(key.id)?.message || undefined });
   sock.ev.on('creds.update', saveCreds);
   queueSendsPerChat(sock);
+  startYtDlpAutoUpdate();
   const pairingPhone = normalizePhone(config.connection.pairingPhone);
   let pairingRequested = false;
   let connectionClosed = false;

@@ -1,6 +1,6 @@
 import { downloadTrack, getAudioPayload } from '../services/music.js';
 import { searchYouTubeTracks } from '../services/music/providers/youtube.js';
-import { searchLicensedTracks } from '../services/music/providers/licensed.js';
+import { searchSoundCloudTracks, downloadSoundCloudAudio } from '../services/music/providers/soundcloud.js';
 
 function clean(value, fallback = 'Não informado') {
   const text = String(value ?? '').replace(/\s+/g, ' ').trim();
@@ -61,10 +61,6 @@ export default {
       console.error('[TOGI MUSIC SEARCH]', error);
     }
 
-    if (!candidates.length) {
-      return reply('❌ Não encontrei essa música.');
-    }
-
     let identified = null;
     let track = null;
     let audio = null;
@@ -89,38 +85,38 @@ export default {
       }
     }
 
+    // YouTube bloqueou: procura a MESMA música no SoundCloud. Só aceita se o
+    // título bater com o pedido (nada de música aleatória).
+    const youtubeError = lastError;
     if (!identified || !track || !audio) {
-      console.warn('[TOGI MUSIC FALLBACK] YouTube indisponível para a pesquisa. Tentando fontes licenciadas...');
+      console.warn('[TOGI MUSIC] YouTube não liberou o áudio. Procurando a mesma música no SoundCloud...');
       try {
-        const licensed = await searchLicensedTracks(query, query);
-        if (licensed) {
-          audio = await downloadTrack(licensed);
-          track = {
-            ...licensed,
-            source: licensed.source || 'Fonte licenciada',
-            name: licensed.name,
-            artist_name: licensed.artist_name
-          };
-          identified = {
-            title: licensed.name,
-            artist: licensed.artist_name,
-            duration: licensed.duration,
-            views: 0,
-            ago: 'Fonte licenciada',
-            description: licensed.license || 'Áudio com licença livre.',
-            url: licensed.url || '',
-            thumbnail: ''
-          };
+        const found = await searchSoundCloudTracks(query, 6);
+        for (const candidate of found.slice(0, 3)) {
+          try {
+            audio = await downloadSoundCloudAudio(candidate.url);
+            identified = { ...candidate, ago: 'SoundCloud', description: 'Áudio do SoundCloud (o YouTube bloqueou o download agora).' };
+            track = { ...candidate, source: 'SoundCloud', name: candidate.title, artist_name: candidate.artist };
+            break;
+          } catch (error) {
+            lastError = error;
+            console.warn(`[TOGI MUSIC] SoundCloud falhou em "${candidate.title}": ${error?.message || error}`);
+          }
         }
+        if (!found.length) console.warn('[TOGI MUSIC] SoundCloud não tem essa música com o mesmo nome.');
       } catch (error) {
         lastError = error;
-        console.warn('[TOGI MUSIC FALLBACK] Fontes licenciadas também falharam:', error?.message || error);
+        console.warn('[TOGI MUSIC] Busca no SoundCloud falhou:', error?.message || error);
       }
     }
 
     if (!identified || !track || !audio) {
-      console.error('[TOGI MUSIC DOWNLOAD] Todas as fontes falharam:', lastError);
-      return reply('❌ Não consegui preparar o áudio. Tente outra versão ou outro nome da música.');
+      console.error('[TOGI MUSIC DOWNLOAD] Todas as fontes falharam:', lastError?.message || lastError);
+      if (!candidates.length) return reply('❌ Não encontrei essa música.');
+      const blocked = /pede login|403|sem formatos/.test(String(youtubeError?.message || ''));
+      return reply(blocked
+        ? '❌ O YouTube bloqueou o download agora e não achei essa mesma música no SoundCloud. Tenta de novo em alguns minutos ou escreve o nome + artista.'
+        : '❌ Não consegui preparar o áudio. Tente outra versão ou escreva o nome + artista.');
     }
 
     const player = [

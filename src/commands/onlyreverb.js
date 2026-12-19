@@ -1,4 +1,4 @@
-import { downloadAudioTarget, getAudioTarget, processOnlyReverb } from '../services/audio-effects.js';
+import { downloadAudioTarget, getAudioTarget, processOnlyReverb, separatorQueueLength } from '../services/audio-effects.js';
 
 export default {
   name: 'onlyreverb',
@@ -18,10 +18,12 @@ export default {
     try {
       const target = getAudioTarget(message);
       const input = await downloadAudioTarget(target);
+      const ahead = separatorQueueLength();
       await reply(
-        mode === 'ultra'
+        (mode === 'ultra'
           ? '💜 *Only Reverb Ultra:* isolando a voz com o modelo avançado. Isso pode levar alguns minutos...'
-          : '🎤 *Only Reverb Normal:* separando a voz e preparando a reverberação...'
+          : '🎤 *Only Reverb Normal:* separando a voz e preparando a reverberação...') +
+        (ahead ? `\n\n⏳ Tem ${ahead} áudio(s) na frente na fila da IA de voz. Já já é a sua vez.` : '')
       );
       const result = await processOnlyReverb(input, mode);
       await sock.sendMessage(chat, {

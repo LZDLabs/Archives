@@ -1,4 +1,4 @@
-import { downloadAudioTarget, getAudioTarget } from '../services/audio-effects.js';
+import { downloadAudioTarget, getAudioTarget, separatorQueueLength } from '../services/audio-effects.js';
 import { INTENSITIES, editQueueLength, formatTime, parseIntensity, processVocalEdit } from '../services/vocal-edit.js';
 
 const HELP = [
@@ -35,7 +35,7 @@ export default {
 
     try {
       const input = await downloadAudioTarget(target);
-      const ahead = editQueueLength();
+      const ahead = Math.max(editQueueLength(), separatorQueueLength());
       await reply(ahead
         ? `🎬 *Togi Edit:* na fila (${ahead} antes de você). Já já começo...`
         : '🎬 *Togi Edit:* separando a voz e escolhendo os melhores trechos. Isso pode levar alguns minutos...');

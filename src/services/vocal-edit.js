@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { runExternal, runFfmpeg } from './audio-effects.js';
+import { runFfmpeg, runVocalSeparator } from './audio-effects.js';
 
 const MAX_OUTPUT_BYTES = Number(process.env.MUSIC_MAX_BYTES || 20 * 1024 * 1024);
 const CACHE_DIR = resolve(process.env.EDIT_CACHE_DIR || './data/edit-cache');
@@ -58,15 +58,8 @@ async function separateVocals(inputPath, workDir, hash) {
     return { vocalsPath, fromCache: true };
   } catch {}
 
-  const pythonPath = process.env.TOGI_AUDIO_PYTHON || join(process.cwd(), '.venv-audio', 'bin', 'python');
-  if (!process.env.TOGI_AUDIO_PYTHON) {
-    await stat(pythonPath).catch(() => {
-      throw new Error('O motor de separação de voz não está instalado. Execute uma vez: bash scripts/setup-audio-ai.sh');
-    });
-  }
   const stemsDir = join(workDir, 'stems');
-  const scriptPath = join(process.cwd(), 'scripts', 'only-reverb-separate.py');
-  await runExternal(pythonPath, [scriptPath, 'normal', inputPath, stemsDir]);
+  await runVocalSeparator(inputPath, stemsDir, 'normal');
 
   const wav = join(stemsDir, 'vocals.wav');
   const wavStat = await stat(wav).catch(() => null);

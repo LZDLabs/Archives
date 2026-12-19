@@ -2,6 +2,7 @@ import { downloadContentFromMessage } from '@whiskeysockets/baileys';
 import ffmpegPath from '../utils/ffmpeg.js';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -148,13 +149,24 @@ async function writeImpulseResponse(path, decaySeconds) {
   await writeFile(path, makeImpulseResponse(decaySeconds));
 }
 
+// Linhas de aviso que não interessam a quem usa o bot.
+const NOISE = /HF_TOKEN|unauthenticated requests|HF Hub|huggingface|UserWarning|warnings\.warn|FutureWarning|^\s*$/i;
+
+// Roda com prioridade baixa (nice), para o bot continuar respondendo os
+// outros comandos enquanto a IA de voz trabalha.
+const NICE = ['/usr/bin/nice', '/bin/nice'].find(path => existsSync(path));
+
 export async function runExternal(command, args, timeoutMs = 15 * 60 * 1000) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
+    const [bin, binArgs] = NICE ? [NICE, ['-n', '15', command, ...args]] : [command, args];
+    const child = spawn(bin, binArgs, {
       env: {
         ...process.env,
         PYTHONUNBUFFERED: "1",
-        OMP_NUM_THREADS: process.env.OMP_NUM_THREADS || "2",
+        HF_HUB_VERBOSITY: "error",
+        HF_HUB_DISABLE_PROGRESS_BARS: "1",
+        HF_HUB_DISABLE_TELEMETRY: "1",
+        OMP_NUM_THREADS: process.env.OMP_NUM_THREADS || "1",
         OPENBLAS_NUM_THREADS: process.env.OPENBLAS_NUM_THREADS || "1"
       }
     });
@@ -180,34 +192,82 @@ export async function runExternal(command, args, timeoutMs = 15 * 60 * 1000) {
     }, timeoutMs);
     timer.unref?.();
     child.once("close", (code, signal) => {
-      const detail = Buffer.concat(errors).toString().trim();
+      const detail = Buffer.concat(errors).toString().split("\n").filter(line => !NOISE.test(line)).join("\n").trim();
       if (code === 0) return finish(resolve);
-      const termination = code === null && signal
-        ? `processo encerrado pelo sistema (${signal}); possível limite de memória do servidor`
-        : `código ${code}`;
-      finish(reject, new Error(
-        "O separador vocal falhou (" + termination + "). " +
-        (detail.slice(-1400) || "Verifique os logs do motor de áudio e os recursos disponíveis.")
-      ));
+      if (detail) console.error("[TOGI AUDIO-IA]", detail.slice(-2000));
+      const killed = code === null && signal;
+      const error = new Error(killed
+        ? "O servidor ficou sem memória para a IA de voz. Tenta de novo daqui a pouco ou com um áudio mais curto."
+        : "O separador vocal falhou: " + (detail.split("\n").filter(Boolean).at(-1) || `código ${code}`).slice(0, 300));
+      error.killed = Boolean(killed);
+      finish(reject, error);
     });
   });
+}
+
+// ───────────── IA de voz: uma por vez para TODOS os comandos ─────────────
+// (.onlyreverb e .edit usavam a IA ao mesmo tempo e o servidor matava o
+// processo por falta de memória)
+let separatorChain = Promise.resolve();
+let separatorWaiting = 0;
+export function separatorQueueLength() { return separatorWaiting; }
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+export function runVocalSeparator(inputPath, stemsDir, mode = "normal") {
+  separatorWaiting += 1;
+  const job = separatorChain.then(async () => {
+    const pythonPath = process.env.TOGI_AUDIO_PYTHON || join(process.cwd(), ".venv-audio", "bin", "python");
+    if (!process.env.TOGI_AUDIO_PYTHON) {
+      await stat(pythonPath).catch(() => {
+        throw new Error("O motor de separação de voz não está instalado. Execute uma vez: bash scripts/setup-audio-ai.sh");
+      });
+    }
+    const scriptPath = join(process.cwd(), "scripts", "only-reverb-separate.py");
+    // WAV 44.1 kHz estéreo: o script lê em blocos (pouca memória) e não
+    // precisa decodificar ogg/mp3 nem reamostrar.
+    const wavPath = inputPath + ".44k.wav";
+    await runFfmpeg(["-y", "-i", inputPath, "-vn", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", wavPath]);
+    try {
+      try {
+        await runExternal(pythonPath, [scriptPath, mode, wavPath, stemsDir]);
+      } catch (error) {
+        if (!error.killed) throw error;
+        // morreu por memória: espera a memória liberar e tenta mais uma vez
+        console.warn("[TOGI AUDIO-IA] processo morto por memória, tentando de novo em 5s");
+        await sleep(5000);
+        await runExternal(pythonPath, [scriptPath, mode, wavPath, stemsDir]);
+      }
+    } finally {
+      await rm(wavPath, { force: true }).catch(() => {});
+    }
+  });
+  separatorChain = job.catch(() => {}).finally(() => { separatorWaiting -= 1; });
+  return job;
 }
 
 async function applyConvolutionReverb(inputPath, outputPath, dir, settings) {
   const impulsePath = join(dir, "togi-room-ir.wav");
   await writeImpulseResponse(impulsePath, settings.decaySeconds);
-  const graph =
+  // irnorm só existe no FFmpeg 7+; no 6 usa o afir sem ele.
+  const build = norm =>
     "[0:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[src];" +
     "[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[ir];" +
     "[src][ir]afir=dry=1.0:wet=" + settings.wet +
-    ":irfmt=input:irnorm=-1,alimiter=limit=0.98:level=disabled,apad=pad_dur=" +
+    ":irfmt=input" + (norm ? ":irnorm=-1" : "") + ",alimiter=limit=0.98:level=disabled,apad=pad_dur=" +
     settings.tailSeconds + "[out]";
-  await runFfmpeg([
+  const run = graph => runFfmpeg([
     "-y", "-i", inputPath, "-i", impulsePath,
     "-filter_complex", graph, "-map", "[out]", "-vn",
     "-ar", "44100", "-ac", "2", "-c:a", "libmp3lame",
     "-b:a", "128k", "-f", "mp3", outputPath
   ]);
+  try {
+    await run(build(true));
+  } catch (error) {
+    if (!/irnorm/.test(String(error?.message))) throw error;
+    await run(build(false));
+  }
 }
 
 export async function processOnlyReverb(buffer, mode) {
@@ -217,17 +277,9 @@ export async function processOnlyReverb(buffer, mode) {
   const stemsDir = join(dir, "stems");
   const vocalPath = join(stemsDir, "vocals.wav");
   const outputPath = join(dir, "only-reverb.mp3");
-  const pythonPath = process.env.TOGI_AUDIO_PYTHON
-    || join(process.cwd(), ".venv-audio", "bin", "python");
-  const scriptPath = join(process.cwd(), "scripts", "only-reverb-separate.py");
   try {
     await writeFile(inputPath, buffer);
-    if (!process.env.TOGI_AUDIO_PYTHON) {
-      await stat(pythonPath).catch(() => {
-        throw new Error("O motor Only Reverb não está instalado. Execute uma vez: bash scripts/setup-audio-ai.sh");
-      });
-    }
-    await runExternal(pythonPath, [scriptPath, mode, inputPath, stemsDir]);
+    await runVocalSeparator(inputPath, stemsDir, mode);
     const vocalStat = await stat(vocalPath).catch(() => null);
     if (!vocalStat?.size) throw new Error("A IA não gerou a faixa vocal esperada.");
     if (vocalStat.size > MAX_INPUT_BYTES) throw new Error("A faixa vocal excedeu o limite de processamento.");

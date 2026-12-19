@@ -156,7 +156,7 @@ const NOISE = /HF_TOKEN|unauthenticated requests|HF Hub|huggingface|UserWarning|
 // outros comandos enquanto a IA de voz trabalha.
 const NICE = ['/usr/bin/nice', '/bin/nice'].find(path => existsSync(path));
 
-export async function runExternal(command, args, timeoutMs = 15 * 60 * 1000) {
+export async function runExternal(command, args, timeoutMs = 30 * 60 * 1000) {
   return new Promise((resolve, reject) => {
     const [bin, binArgs] = NICE ? [NICE, ['-n', '15', command, ...args]] : [command, args];
     const child = spawn(bin, binArgs, {

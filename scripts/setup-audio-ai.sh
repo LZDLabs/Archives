@@ -23,9 +23,17 @@ fi
 
 .venv-audio/bin/python - <<'PY'
 import demucs_onnx
-print("✅ Motor Only Reverb instalado — demucs-onnx", demucs_onnx.__version__)
+print("✅ Bibliotecas de áudio instaladas — demucs-onnx", demucs_onnx.__version__)
 PY
+
+# Modelo de voz leve (MDX-Net Kim Vocal 2, ~67 MB). Cabe em servidor de 4 GB.
+mkdir -p data/models
+if [ ! -s data/models/Kim_Vocal_2.onnx ]; then
+  echo "⬇️  Baixando o modelo de voz (~67 MB)..."
+  curl -fL --retry 3 -o data/models/Kim_Vocal_2.onnx.part \
+    https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/Kim_Vocal_2.onnx
+  mv data/models/Kim_Vocal_2.onnx.part data/models/Kim_Vocal_2.onnx
+fi
 
 echo ""
 echo "✅ Instalação concluída."
-echo "Os modelos ONNX serão baixados automaticamente no primeiro uso de cada modo."

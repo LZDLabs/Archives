@@ -30,6 +30,12 @@ const logEveryMessage = process.env.LOG_MESSAGES === '1';
 let commands = new Map();
 let restartTimer = null;
 let reconnectAttempts = 0;
+// Só UMA conexão com o WhatsApp por vez. Cada conexão nova recebe um número;
+// eventos de uma conexão antiga são ignorados (uma conexão velha gerando
+// código cancelava o código da nova e nenhum código funcionava).
+let activeSock = null;
+let socketSerial = 0;
+const clock = () => new Date().toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 const separator = '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━';
 function logInfo(title, details = []) { console.log(`\n${separator}`); console.log(title); for (const detail of details) console.log(detail); console.log(separator); }
 function logError(title, details = []) { console.error(`\n${separator}`); console.error(title); for (const detail of details) console.error(detail); console.error(separator); }
@@ -206,7 +212,16 @@ async function startBot() {
   const messageCache = new Map();
   const mutedFloodState = new Map();
   let scheduleTimer = null;
-  const sock = makeWASocket({ version, auth: state, logger, printQRInTerminal: false, browser: Browsers.ubuntu('Chrome'), markOnlineOnConnect: false, emitOwnEvents: false, syncFullHistory: false, keepAliveIntervalMs: 20000, connectTimeoutMs: 30000, defaultQueryTimeoutMs: 60000, retryRequestDelayMs: 250, maxMsgRetryCount: 3, shouldSyncHistoryMessage: () => false, getMessage: async key => messageCache.get(key.id)?.message || undefined });
+  if (activeSock) {
+    const old = activeSock;
+    activeSock = null;
+    try { old.end?.(undefined); } catch {}
+    try { old.ws?.close?.(); } catch {}
+  }
+  const mySerial = ++socketSerial;
+  // qrTimeout 60s: cada código de pareamento vale ~5 min (antes ~1-2 min).
+  const sock = makeWASocket({ version, auth: state, logger, printQRInTerminal: false, qrTimeout: 60000, browser: Browsers.ubuntu('Chrome'), markOnlineOnConnect: false, emitOwnEvents: false, syncFullHistory: false, keepAliveIntervalMs: 20000, connectTimeoutMs: 30000, defaultQueryTimeoutMs: 60000, retryRequestDelayMs: 250, maxMsgRetryCount: 3, shouldSyncHistoryMessage: () => false, getMessage: async key => messageCache.get(key.id)?.message || undefined });
+  activeSock = sock;
   sock.ev.on('creds.update', saveCreds);
   queueSendsPerChat(sock);
   startYtDlpAutoUpdate();
@@ -225,6 +240,7 @@ async function startBot() {
       logInfo('🔐 TOGI BOT — PAIRING CODE', [
         `📱 Número: +${pairingPhone}`,
         `🔑 Código: ${code}`,
+        `🕒 Gerado às ${clock()} (conexão #${mySerial}) — vale ~5 min ou até aparecer outro código`,
         '💡 No WhatsApp, abra Dispositivos conectados e use a opção de conectar por código.'
       ]);
     } catch (error) {
@@ -240,6 +256,7 @@ async function startBot() {
   // requestPairingCode grava creds.me na hora. Com creds.me preenchido o
   // handshake vira uma tentativa de LOGIN e o WhatsApp responde 401.
   sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
+    if (mySerial !== socketSerial) return; // conexão antiga: ignora
     if (!state.creds.registered && pairingPhone && !pairingRequested && !connectionClosed && qr) {
       void requestPairingIfNeeded();
     }
@@ -250,7 +267,7 @@ async function startBot() {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const loggedOut = statusCode === DisconnectReason.loggedOut;
       logError('🔌 CONEXÃO ENCERRADA', [
-        `📡 Código: ${statusCode ?? 'desconhecido'}`,
+        `📡 Código: ${statusCode ?? 'desconhecido'} · ${clock()} (conexão #${mySerial})`,
         `📄 Motivo: ${lastDisconnect?.error?.message || 'não informado'}`,
         `🔁 Reinício limpo: ${loggedOut ? 'NÃO — sessão precisa parear' : 'SIM'}`
       ]);

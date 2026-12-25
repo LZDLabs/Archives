@@ -35,6 +35,11 @@ let reconnectAttempts = 0;
 // código cancelava o código da nova e nenhum código funcionava).
 let activeSock = null;
 let socketSerial = 0;
+// Códigos de pareamento gerados sem o celular confirmar. Depois de vários
+// seguidos, pausa: centenas de pedidos fazem o WhatsApp bloquear o número.
+let unpairedCodes = 0;
+const PAIRING_MAX_TRIES = Number(process.env.PAIRING_MAX_TRIES || 6);
+const PAIRING_PAUSE_MS = Number(process.env.PAIRING_PAUSE_MIN || 30) * 60000;
 const clock = () => new Date().toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 const separator = '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━';
 function logInfo(title, details = []) { console.log(`\n${separator}`); console.log(title); for (const detail of details) console.log(detail); console.log(separator); }
@@ -237,10 +242,12 @@ async function startBot() {
       // e o WhatsApp está aguardando o pareamento.
       const code = await withTimeout(sock.requestPairingCode(pairingPhone), 20000, 'Solicitação do pairing code');
       if (connectionClosed) return;
+      unpairedCodes += 1;
       logInfo('🔐 TOGI BOT — PAIRING CODE', [
         `📱 Número: +${pairingPhone}`,
         `🔑 Código: ${code}`,
         `🕒 Gerado às ${clock()} (conexão #${mySerial}) — vale ~5 min ou até aparecer outro código`,
+        `🔢 Tentativa ${unpairedCodes} de ${PAIRING_MAX_TRIES} (depois pausa ${Math.round(PAIRING_PAUSE_MS / 60000)} min)`,
         '💡 No WhatsApp, abra Dispositivos conectados e use a opção de conectar por código.'
       ]);
     } catch (error) {
@@ -260,7 +267,7 @@ async function startBot() {
     if (!state.creds.registered && pairingPhone && !pairingRequested && !connectionClosed && qr) {
       void requestPairingIfNeeded();
     }
-    if (connection === 'open') { reconnectAttempts = 0; logInfo('🟢 TOGI CONECTADO', [`🤖 ${config.bot.name}`, `📦 ${commands.size} comandos disponíveis`]); if (!scheduleTimer) { scheduleTimer = setInterval(() => processGroupSchedules(sock), 60000); scheduleTimer.unref?.(); processGroupSchedules(sock).catch(() => {}); } }
+    if (connection === 'open') { reconnectAttempts = 0; unpairedCodes = 0; logInfo('🟢 TOGI CONECTADO', [`🤖 ${config.bot.name}`, `📦 ${commands.size} comandos disponíveis`]); if (!scheduleTimer) { scheduleTimer = setInterval(() => processGroupSchedules(sock), 60000); scheduleTimer.unref?.(); processGroupSchedules(sock).catch(() => {}); } }
     if (connection === 'close') {
       connectionClosed = true;
       if (scheduleTimer) { clearInterval(scheduleTimer); scheduleTimer = null; }
@@ -276,8 +283,17 @@ async function startBot() {
       // da instância; não dependemos de um watchdog externo.
       if (restartTimer) return;
       // Backoff progressivo evita reinícios em loop durante instabilidade de rede.
-      const reconnectDelay = loggedOut ? 1500 : Math.min(60000, 5000 * (2 ** Math.min(reconnectAttempts, 4)));
+      let reconnectDelay = loggedOut ? 1500 : Math.min(60000, 5000 * (2 ** Math.min(reconnectAttempts, 4)));
       if (!loggedOut) reconnectAttempts += 1;
+      if (!state.creds.registered && unpairedCodes >= PAIRING_MAX_TRIES) {
+        reconnectDelay = PAIRING_PAUSE_MS;
+        unpairedCodes = 0;
+        logError('⏸️ PAREAMENTO PAUSADO', [
+          `🔑 ${PAIRING_MAX_TRIES} códigos seguidos sem o celular confirmar.`,
+          `⏳ Pausando ${Math.round(PAIRING_PAUSE_MS / 60000)} min para o WhatsApp não bloquear o número.`,
+          '💡 Para tentar agora: togictl restart togi-bot'
+        ]);
+      }
       logInfo('⏳ NOVA TENTATIVA DE CONEXÃO', [`🔁 Tentando novamente em ${Math.ceil(reconnectDelay / 1000)}s.`]);
       restartTimer = setTimeout(async () => {
         restartTimer = null;

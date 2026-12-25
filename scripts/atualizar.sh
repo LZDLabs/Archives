@@ -11,6 +11,7 @@ ok()   { echo "✅ $*"; }
 info() { echo "🔧 $*"; }
 warn() { echo "⚠️  $*"; }
 
+echo "===COPIE DAQUI==="
 echo "━━━━━━━━ TOGI BOT — ATUALIZAÇÃO ━━━━━━━━"
 ok "Código na versão $(git log -1 --format='%h — %s' 2>/dev/null)"
 
@@ -62,3 +63,4 @@ else
   tail -n 30 /var/log/togi-bot.log 2>/dev/null
 fi
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+echo "===ATÉ AQUI==="

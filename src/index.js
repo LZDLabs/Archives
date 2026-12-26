@@ -40,6 +40,9 @@ let socketSerial = 0;
 let unpairedCodes = 0;
 const PAIRING_MAX_TRIES = Number(process.env.PAIRING_MAX_TRIES || 6);
 const PAIRING_PAUSE_MS = Number(process.env.PAIRING_PAUSE_MIN || 30) * 60000;
+// Identidade do aparelho no WhatsApp. "Chrome (Mac OS)" é a que está pareando
+// por código sem erro; BOT_BROWSER=ubuntu|windows|mac no .env para trocar.
+const botBrowser = () => ({ ubuntu: Browsers.ubuntu, windows: Browsers.windows }[String(process.env.BOT_BROWSER || '').toLowerCase()] || Browsers.macOS)('Chrome');
 const clock = () => new Date().toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 const separator = '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━';
 function logInfo(title, details = []) { console.log(`\n${separator}`); console.log(title); for (const detail of details) console.log(detail); console.log(separator); }
@@ -225,7 +228,7 @@ async function startBot() {
   }
   const mySerial = ++socketSerial;
   // qrTimeout 60s: cada código de pareamento vale ~5 min (antes ~1-2 min).
-  const sock = makeWASocket({ version, auth: state, logger, printQRInTerminal: false, qrTimeout: 60000, browser: Browsers.ubuntu('Chrome'), markOnlineOnConnect: false, emitOwnEvents: false, syncFullHistory: false, keepAliveIntervalMs: 20000, connectTimeoutMs: 30000, defaultQueryTimeoutMs: 60000, retryRequestDelayMs: 250, maxMsgRetryCount: 3, shouldSyncHistoryMessage: () => false, getMessage: async key => messageCache.get(key.id)?.message || undefined });
+  const sock = makeWASocket({ version, auth: state, logger, printQRInTerminal: false, qrTimeout: 60000, browser: botBrowser(), markOnlineOnConnect: false, emitOwnEvents: false, syncFullHistory: false, keepAliveIntervalMs: 20000, connectTimeoutMs: 30000, defaultQueryTimeoutMs: 60000, retryRequestDelayMs: 250, maxMsgRetryCount: 3, shouldSyncHistoryMessage: () => false, getMessage: async key => messageCache.get(key.id)?.message || undefined });
   activeSock = sock;
   sock.ev.on('creds.update', saveCreds);
   queueSendsPerChat(sock);
@@ -247,6 +250,7 @@ async function startBot() {
         `📱 Número: +${pairingPhone}`,
         `🔑 Código: ${code}`,
         `🕒 Gerado às ${clock()} (conexão #${mySerial}) — vale ~5 min ou até aparecer outro código`,
+        `🖥️ Aparece no celular como: ${botBrowser()[1]} (${botBrowser()[0]})`,
         `🔢 Tentativa ${unpairedCodes} de ${PAIRING_MAX_TRIES} (depois pausa ${Math.round(PAIRING_PAUSE_MS / 60000)} min)`,
         '💡 No WhatsApp, abra Dispositivos conectados e use a opção de conectar por código.'
       ]);

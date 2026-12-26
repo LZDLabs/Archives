@@ -43,6 +43,7 @@ const PAIRING_PAUSE_MS = Number(process.env.PAIRING_PAUSE_MIN || 30) * 60000;
 // Identidade do aparelho no WhatsApp. "Chrome (Mac OS)" é a que está pareando
 // por código sem erro; BOT_BROWSER=ubuntu|windows|mac no .env para trocar.
 const botBrowser = () => ({ ubuntu: Browsers.ubuntu, windows: Browsers.windows }[String(process.env.BOT_BROWSER || '').toLowerCase()] || Browsers.macOS)('Chrome');
+const USE_QR = String(process.env.PAIRING_MODE || '').toLowerCase() === 'qr';
 const clock = () => new Date().toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 const separator = '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━';
 function logInfo(title, details = []) { console.log(`\n${separator}`); console.log(title); for (const detail of details) console.log(detail); console.log(separator); }
@@ -268,7 +269,19 @@ async function startBot() {
   // handshake vira uma tentativa de LOGIN e o WhatsApp responde 401.
   sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
     if (mySerial !== socketSerial) return; // conexão antiga: ignora
-    if (!state.creds.registered && pairingPhone && !pairingRequested && !connectionClosed && qr) {
+    if (qr && USE_QR && !state.creds.registered) {
+      // Modo QR (PAIRING_MODE=qr no .env): não depende do número de telefone.
+      try {
+        const { default: qrcode } = await import('qrcode-terminal');
+        qrcode.generate(qr, { small: true }, art => logInfo('📷 TOGI BOT — QR CODE', [
+          `🕒 ${clock()} (conexão #${mySerial}) — troca a cada ~60s`,
+          '💡 No celular do bot: Aparelhos conectados → Conectar aparelho → aponte a câmera.',
+          art
+        ]));
+      } catch (error) {
+        logError('❌ FALHA AO MOSTRAR O QR', [`💥 ${error?.message || error}`]);
+      }
+    } else if (!state.creds.registered && pairingPhone && !pairingRequested && !connectionClosed && qr) {
       void requestPairingIfNeeded();
     }
     if (connection === 'open') { reconnectAttempts = 0; unpairedCodes = 0; logInfo('🟢 TOGI CONECTADO', [`🤖 ${config.bot.name}`, `📦 ${commands.size} comandos disponíveis`]); if (!scheduleTimer) { scheduleTimer = setInterval(() => processGroupSchedules(sock), 60000); scheduleTimer.unref?.(); processGroupSchedules(sock).catch(() => {}); } }

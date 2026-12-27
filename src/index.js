@@ -17,6 +17,7 @@ import { hasFpsGame, handleFpsInput } from './services/fps/session.js';
 import { observeGroupMessage } from './services/sds-ai.js';
 import { queueSendsPerChat } from './utils/send-queue.js';
 import { startYtDlpAutoUpdate } from './services/music/ytdlp-update.js';
+import { requestPairingCodeChecked, explainPairingRefusal } from './services/pairing-code.js';
 
 function isTerminalWriteError(error) { const code = String(error?.code || '').toUpperCase(); const errno = Number(error?.errno); return code === 'EPIPE' || code === 'EDQUOT' || errno === -32 || errno === -122; }
 function handleStdIOError(error) { if (isTerminalWriteError(error)) return; try { process.stderr.write(`[STDIO] ${error?.message || 'erro de escrita'}\n`); } catch {} }
@@ -244,7 +245,7 @@ async function startBot() {
     try {
       // Só é chamado depois do primeiro QR: o handshake de registro já terminou
       // e o WhatsApp está aguardando o pareamento.
-      const code = await withTimeout(sock.requestPairingCode(pairingPhone), 20000, 'Solicitação do pairing code');
+      const code = await withTimeout(requestPairingCodeChecked(sock, pairingPhone, botBrowser()), 25000, 'Solicitação do pairing code');
       if (connectionClosed) return;
       unpairedCodes += 1;
       logInfo('🔐 TOGI BOT — PAIRING CODE', [
@@ -256,8 +257,13 @@ async function startBot() {
         '💡 No WhatsApp, abra Dispositivos conectados e use a opção de conectar por código.'
       ]);
     } catch (error) {
-      pairingRequested = false;
-      logError('❌ FALHA AO GERAR PAIRING CODE', [`💥 ${error?.message || 'Erro desconhecido'}`]);
+      // Não pede de novo nesta conexão: repetir pedido recusado piora o bloqueio.
+      unpairedCodes += 1;
+      logError('❌ WHATSAPP RECUSOU O PEDIDO DE CÓDIGO', [
+        `📄 ${explainPairingRefusal(error)}`,
+        `💥 Resposta: ${error?.message || 'desconhecida'}${error?.data ? ` (${error.data})` : ''} · ${clock()} (conexão #${mySerial})`,
+        `🔢 Tentativa ${unpairedCodes} de ${PAIRING_MAX_TRIES}`
+      ]);
     }
   }
 

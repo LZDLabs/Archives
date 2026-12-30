@@ -41,6 +41,10 @@ let socketSerial = 0;
 let unpairedCodes = 0;
 const PAIRING_MAX_TRIES = Number(process.env.PAIRING_MAX_TRIES || 6);
 const PAIRING_PAUSE_MS = Number(process.env.PAIRING_PAUSE_MIN || 30) * 60000;
+// WhatsApp respondeu "rate-overlimit": cada pedido novo prolonga o bloqueio.
+// O bot para de pedir código por um bom tempo, sozinho.
+const PAIRING_RATE_PAUSE_MS = Number(process.env.PAIRING_RATE_PAUSE_MIN || 90) * 60000;
+let pairingRateLimited = false;
 // Identidade do aparelho no WhatsApp. "Chrome (Mac OS)" é a que está pareando
 // por código sem erro; BOT_BROWSER=ubuntu|windows|mac no .env para trocar.
 const botBrowser = () => ({ ubuntu: Browsers.ubuntu, windows: Browsers.windows }[String(process.env.BOT_BROWSER || '').toLowerCase()] || Browsers.macOS)('Chrome');
@@ -264,6 +268,11 @@ async function startBot() {
         `💥 Resposta: ${error?.message || 'desconhecida'}${error?.data ? ` (${error.data})` : ''} · ${clock()} (conexão #${mySerial})`,
         `🔢 Tentativa ${unpairedCodes} de ${PAIRING_MAX_TRIES}`
       ]);
+      const reason = `${error?.message || ''} ${error?.data || ''}`;
+      if (/rate|overlimit|429/i.test(reason)) {
+        pairingRateLimited = true;
+        try { sock.end(undefined); } catch {}
+      }
     }
   }
 
@@ -308,7 +317,15 @@ async function startBot() {
       // Backoff progressivo evita reinícios em loop durante instabilidade de rede.
       let reconnectDelay = loggedOut ? 1500 : Math.min(60000, 5000 * (2 ** Math.min(reconnectAttempts, 4)));
       if (!loggedOut) reconnectAttempts += 1;
-      if (!state.creds.registered && unpairedCodes >= PAIRING_MAX_TRIES) {
+      if (!state.creds.registered && pairingRateLimited) {
+        pairingRateLimited = false;
+        unpairedCodes = 0;
+        reconnectDelay = PAIRING_RATE_PAUSE_MS;
+        logError('⏸️ PAREAMENTO PAUSADO — NÚMERO BLOQUEADO POR PEDIDOS DEMAIS', [
+          `⏳ O bot vai esperar ${Math.round(PAIRING_RATE_PAUSE_MS / 60000)} min antes de pedir outro código.`,
+          '🚫 Não rode novo-codigo.sh nem reinicie antes disso: cada pedido aumenta o bloqueio.'
+        ]);
+      } else if (!state.creds.registered && unpairedCodes >= PAIRING_MAX_TRIES) {
         reconnectDelay = PAIRING_PAUSE_MS;
         unpairedCodes = 0;
         logError('⏸️ PAREAMENTO PAUSADO', [

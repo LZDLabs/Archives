@@ -4,22 +4,23 @@
 cd "$(dirname "$0")/.."
 LOG=/var/log/togi-bot.log
 
-OLD=$(grep -a -E "🔑 Código|RECUSOU" "$LOG" 2>/dev/null | tail -1)
+OLD=$(grep -a -c -E "🔑 Código|RECUSOU" "$LOG" 2>/dev/null); OLD=${OLD:-0}
 togictl stop togi-bot >/dev/null 2>&1
 sed -i '/^PAIRING_MODE=/d' .env 2>/dev/null   # garante o modo código (não QR)
 rm -rf data/auth data/auth-antiga-*
 togictl start togi-bot >/dev/null 2>&1
 
 echo "⏳ Gerando código novo (até 90 s)..."
+NEW=$OLD
 for _ in $(seq 1 45); do
-  NEW=$(grep -a -E "🔑 Código|RECUSOU" "$LOG" 2>/dev/null | tail -1)
-  [ -n "$NEW" ] && [ "$NEW" != "$OLD" ] && break
+  NEW=$(grep -a -c -E "🔑 Código|RECUSOU" "$LOG" 2>/dev/null); NEW=${NEW:-0}
+  [ "$NEW" -gt "$OLD" ] && break
   sleep 2
 done
 
 echo "===COPIE DAQUI==="
 grep -E '^PAIRING_PHONE=' .env 2>/dev/null | sed 's/=.*\(....\)$/=…\1/'
-if [ -n "$NEW" ] && [ "$NEW" != "$OLD" ]; then
+if [ "$NEW" -gt "$OLD" ]; then
   grep -a -E "🔑 Código|🕒 Gerado|RECUSOU|📄 O WhatsApp|💥 Resposta" "$LOG" | tail -3
 else
   echo "⚠️ Nenhum código ainda. Últimas linhas do log:"

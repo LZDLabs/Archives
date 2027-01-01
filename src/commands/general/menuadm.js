@@ -42,6 +42,7 @@ export default {
       '┃ 🚫 .antipalavrao — liga/desliga\n' +
       '┃ 📝 .antipalavras palavra1, palavra2 — filtro personalizado\n' +
       '┃ 🛡️ .sds — Sistema de Defesa e Segurança\n' +
+      '┃ 🤖 .togivivo on/off — Togi conversa no grupo\n' +
       '┃ 🔗 .antilink on/off — anti-link\n\n' +
 
       '🔐 *RESTRIÇÃO DO BOT*\n' +

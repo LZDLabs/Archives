@@ -1,4 +1,4 @@
-function unwrapMessageContent(message) {
+export function unwrapMessageContent(message) {
   let content = message?.message;
   if (!content) return null;
   for (let i = 0; i < 5 && content; i++) {

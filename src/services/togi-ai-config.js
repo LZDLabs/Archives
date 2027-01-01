@@ -21,10 +21,11 @@ const PROVIDERS = {
     url: 'https://api.groq.com/openai/v1/chat/completions',
     keyEnv: 'GROQ_API_KEY',
     modelEnv: 'GROQ_MODEL',
-    model: 'llama-3.3-70b-versatile',
-    // modelo leve (limite diário bem maior) para o SDS, que analisa muitas mensagens
+    model: 'openai/gpt-oss-120b',
+    // modelo leve para o SDS. Na Groq cada modelo tem o seu próprio limite
+    // grátis, então um também serve de reserva do outro.
     lightModelEnv: 'GROQ_MODEL_LEVE',
-    lightModel: 'llama-3.1-8b-instant',
+    lightModel: 'openai/gpt-oss-20b',
     keysUrl: 'console.groq.com/keys'
   },
   gemini: {
@@ -48,10 +49,15 @@ const PROVIDERS = {
 };
 const ORDER = ['groq', 'gemini', 'mistral'];
 
+// Modelos que a Groq tirou do plano grátis em 2026: se ainda estiverem no
+// .env, usa o padrão em vez de falhar sempre.
+const RETIRED = /^(llama-3\.[13]-|groq\/compound)/;
+
 function build(id) {
   const p = PROVIDERS[id];
-  const model = readEnv(p.modelEnv, p.model);
-  const lightModel = p.lightModelEnv ? readEnv(p.lightModelEnv, p.lightModel) : model;
+  const pick = (env, fallback) => { const value = readEnv(env, fallback); return RETIRED.test(value) ? fallback : value; };
+  const model = pick(p.modelEnv, p.model);
+  const lightModel = p.lightModelEnv ? pick(p.lightModelEnv, p.lightModel) : model;
   return { id, ...p, apiKey: readEnv(p.keyEnv), model, lightModel };
 }
 

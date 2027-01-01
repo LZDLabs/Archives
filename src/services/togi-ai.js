@@ -1,5 +1,6 @@
 import { getTogiAIConfig } from './togi-ai-config.js';
 import { mistralChat } from './mistral-client.js';
+import { personalityPrompt } from './personality.js';
 
 const sessions = new Map();
 const pendingRequests = new Set();
@@ -69,9 +70,10 @@ export function canAskTogi(chat, sender) {
 }
 
 function buildSystemPrompt(userName, userId) {
-  return DEFAULT_SYSTEM_PROMPT
+  const base = DEFAULT_SYSTEM_PROMPT
     .replace('{{USER_NAME}}', String(userName || 'Usuário'))
     .replace('{{USER_ID}}', String(userId || 'desconhecido'));
+  return [base, personalityPrompt()].filter(Boolean).join('\n\n');
 }
 
 async function askMistralTogi(history, text, userName, userId) {

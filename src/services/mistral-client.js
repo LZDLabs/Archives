@@ -8,7 +8,7 @@ import { getAIProvider, getAIProviders } from './togi-ai-config.js';
 
 const MIN_GAP_MS = Number(process.env.MISTRAL_MIN_GAP_MS || 1200);
 const MAX_ATTEMPTS = 3;
-const cooldown = new Map(); // id da IA -> até quando não usar
+const cooldown = new Map(); // IA:modelo -> até quando não usar
 let chain = Promise.resolve();
 let lastAt = 0;
 
@@ -35,16 +35,25 @@ export function explainMistralError(error) {
   if (kind === 'limite') return `o limite grátis da ${ai.name} acabou por agora. Tenta de novo daqui a pouco (ou coloque mais uma chave de outra IA no .env para o bot trocar sozinho).`;
   if (kind === 'tempo') return `a ${ai.name} demorou demais para responder.`;
   if (kind === 'rede') return `o servidor não conseguiu se conectar à ${ai.name}.`;
+  if (kind === 'modelo') return `o modelo de IA configurado da ${ai.name} não existe mais.`;
   if (kind === 'servidor') return `a ${ai.name} está com instabilidade agora.`;
   return `erro inesperado ao falar com a ${ai.name}.`;
 }
 
-async function requestOnce(ai, body, timeoutMs, light) {
+async function requestOnce(ai, body, timeoutMs, model, search) {
   const payload = { ...body };
   // Modelos do Gemini "pensam" antes de responder e isso gasta o limite de
   // tokens; com limite baixo a resposta saía vazia.
   if (ai.id === 'gemini' && payload.max_tokens) payload.max_tokens = Math.max(payload.max_tokens * 4, 2048);
-  const model = light ? ai.lightModel : ai.model;
+  // Os gpt-oss da Groq também "pensam" e isso conta no limite de tokens.
+  if (ai.id === 'groq' && model.startsWith('openai/gpt-oss')) {
+    payload.reasoning_effort = 'low';
+    if (payload.max_tokens) payload.max_tokens += search ? 2000 : 700;
+  }
+  if (search) {
+    payload.tools = [{ type: 'browser_search' }];
+    payload.tool_choice = 'required';
+  }
 
   let response;
   try {
@@ -73,6 +82,7 @@ async function requestOnce(ai, body, timeoutMs, light) {
     }
     if (status === 402 || /subscription|billing/i.test(details)) throw new MistralError(`${ai.name}: ${details}`, { status, kind: 'plano', ai });
     if (status === 401 || status === 403 || /api.?key/i.test(details)) throw new MistralError(`${ai.name} recusou a chave: ${details}`, { status, kind: 'chave', ai });
+    if (status === 404 || /model.*(not exist|not found|decommission|deprecat)/i.test(details)) throw new MistralError(`${ai.name}: ${details}`, { status, kind: 'modelo', ai });
     if (status >= 500) throw new MistralError(`${ai.name} instável: ${details}`, { status, kind: 'servidor', retryable: true, ai });
     throw new MistralError(`${ai.name}: ${details}`, { status, ai });
   }
@@ -85,24 +95,26 @@ async function requestOnce(ai, body, timeoutMs, light) {
   return text;
 }
 
-async function tryProvider(ai, body, timeoutMs, label, light) {
+async function tryProvider(ai, body, timeoutMs, label, model, search = false) {
   let lastError;
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+  // pesquisa é demorada: uma tentativa só, para não travar a fila
+  const maxAttempts = search ? 1 : MAX_ATTEMPTS;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const wait = MIN_GAP_MS - (Date.now() - lastAt);
     if (wait > 0) await sleep(wait);
     lastAt = Date.now();
     try {
-      return await requestOnce(ai, body, timeoutMs, light);
+      return await requestOnce(ai, body, timeoutMs, model, search);
     } catch (error) {
       lastError = error;
       // limite curto (por minuto): espera um pouco uma vez antes de trocar de IA
-      if (error.kind === 'limite' && attempt === 1 && error.wait && error.wait <= 8000) {
+      if (error.kind === 'limite' && attempt < maxAttempts && attempt === 1 && error.wait && error.wait <= 8000) {
         console.log(`[IA] ${label}: ${error.message} — esperando ${Math.ceil(error.wait / 1000)}s`);
         await sleep(error.wait);
         continue;
       }
-      if (!error?.retryable || attempt === MAX_ATTEMPTS) break;
-      console.log(`[IA] ${label}: ${error.message} — tentando de novo (${attempt + 1}/${MAX_ATTEMPTS})`);
+      if (!error?.retryable || attempt === maxAttempts) break;
+      console.log(`[IA] ${label}: ${error.message} — tentando de novo (${attempt + 1}/${maxAttempts})`);
       await sleep(1000 * attempt);
     }
   }
@@ -111,27 +123,38 @@ async function tryProvider(ai, body, timeoutMs, label, light) {
 
 // body: { messages, temperature, max_tokens, response_format, ... }
 // light: usa o modelo leve (o SDS usa, para gastar menos do limite grátis).
-export function mistralChat(body, { timeoutMs = 30000, label = 'IA', light = false } = {}) {
+// search: pesquisa na web antes de responder (só a Groq tem).
+export function mistralChat(body, { timeoutMs = 30000, label = 'IA', light = false, search = false } = {}) {
   const job = chain.then(async () => {
     const all = getAIProviders();
     if (!all.length) throw new MistralError('Nenhuma chave de IA no .env.', { kind: 'sem-chave', ai: getAIProvider() });
+    // Cada IA entra com o modelo pedido e, de reserva, o outro modelo dela.
+    const options = all
+      .filter(ai => !search || (ai.id === 'groq' && ai.model.startsWith('openai/gpt-oss')))
+      .flatMap(ai => [...new Set(light ? [ai.lightModel, ai.model] : [ai.model, ai.lightModel])].map(model => ({ ai, model, key: `${ai.id}:${model}` })));
+    if (!options.length) throw new MistralError('Pesquisa na web precisa da GROQ_API_KEY.', { kind: 'sem-pesquisa', ai: getAIProvider() });
+    const until = option => cooldown.get(option.key) || 0;
     const now = Date.now();
-    const ready = all.filter(ai => (cooldown.get(ai.id) || 0) <= now);
-    const resting = all.filter(ai => (cooldown.get(ai.id) || 0) > now)
-      .sort((a, b) => cooldown.get(a.id) - cooldown.get(b.id));
-    const queue = ready.length ? ready : resting.slice(0, 1);
+    const ready = options.filter(option => until(option) <= now);
+    const queue = ready.length ? ready : options.sort((a, b) => until(a) - until(b)).slice(0, 1);
 
     let lastError;
-    for (const ai of queue) {
+    const skip = new Set(); // IA com a chave recusada: não adianta tentar o outro modelo
+    for (const option of queue) {
+      const { ai, model, key } = option;
+      if (skip.has(ai.id)) continue;
       try {
-        return await tryProvider(ai, body, timeoutMs, label, light);
+        return await tryProvider(ai, body, timeoutMs, label, model, search);
       } catch (error) {
         lastError = error;
-        if (!['limite', 'plano', 'chave'].includes(error?.kind)) break;
+        if (!['limite', 'plano', 'chave', 'modelo'].includes(error?.kind)) break;
         const rest = error.kind === 'limite' ? Math.min(Math.max(error.wait || 0, 60000), 3600000) : 600000;
-        cooldown.set(ai.id, Date.now() + rest);
-        const next = queue[queue.indexOf(ai) + 1];
-        console.log(`[IA] ${label}: ${error.message}${next ? ` — trocando para ${next.name}` : ''}`);
+        cooldown.set(key, Date.now() + rest);
+        if (['plano', 'chave'].includes(error.kind)) {
+          skip.add(ai.id);
+          for (const other of options) if (other.ai.id === ai.id) cooldown.set(other.key, Date.now() + rest);
+        }
+        console.log(`[IA] ${label}: ${model}: ${error.message}`);
       }
     }
     throw lastError;
@@ -142,5 +165,5 @@ export function mistralChat(body, { timeoutMs = 30000, label = 'IA', light = fal
 
 // Testa uma IA específica, sem trocar para a reserva (usado no diagnóstico).
 export function testAIProvider(ai) {
-  return tryProvider(ai, { messages: [{ role: 'user', content: 'Responda só: ok' }], max_tokens: 20 }, 30000, 'diagnóstico', false);
+  return tryProvider(ai, { messages: [{ role: 'user', content: 'Responda só: ok' }], max_tokens: 20 }, 30000, 'diagnóstico', ai.model);
 }

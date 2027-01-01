@@ -15,6 +15,7 @@ import { getPermissionLevel, isOwnerMessage } from './core/permissions.js';
 import { scheduleSupabaseSync } from './services/supabase-persistence.js';
 import { hasFpsGame, handleFpsInput } from './services/fps/session.js';
 import { observeGroupMessage } from './services/sds-ai.js';
+import { observeAlive } from './services/togi-alive.js';
 import { queueSendsPerChat } from './utils/send-queue.js';
 import { startYtDlpAutoUpdate } from './services/music/ytdlp-update.js';
 import { requestPairingCodeChecked, explainPairingRefusal } from './services/pairing-code.js';
@@ -397,7 +398,8 @@ async function startBot() {
       // Togi FPS: com partida aberta, os números dos botões (ex.: 225) controlam o jogo sem prefixo.
       if (!text.startsWith(config.bot.prefix) && hasFpsGame(chat, effectiveSender)) { try { if (await handleFpsInput({ sock, chat, sender: effectiveSender, message, text, prefix: config.bot.prefix })) continue; } catch (error) { logError('❌ ERRO NO TOGI FPS', [`👥 Grupo: ${displayChat(chat, isGroup)}`, `💥 ${error?.message || 'Erro desconhecido'}`]); continue; } }
       if (!text.startsWith(config.bot.prefix) && isTogiActive(chat, effectiveSender)) { try { const answer = await askTogi(chat, effectiveSender, text, userName); if (answer) await reply(answer); } catch (error) { logError('❌ ERRO NA TOGI AI', [`👤 Usuário: ${userName || displayJid(effectiveSender)}`, `👥 Grupo: ${displayChat(chat, isGroup)}`, `💥 ${error?.message || 'Erro desconhecido'}`]); if (error?.name !== 'AbortError') await reply(`❌ A Togi AI não conseguiu responder agora: ${explainMistralError(error)}`); } continue; }
-      if (!text.startsWith(config.bot.prefix)) continue;
+      // Togi Vivo: acompanha a conversa e responde em segundo plano quando é chamado.
+      if (!text.startsWith(config.bot.prefix)) { if (isGroup) observeAlive({ sock, chat, message, sender: effectiveSender, text, userName }).catch(error => console.log('[TOGI VIVO] erro:', error?.message || error)); continue; }
       const body = text.slice(config.bot.prefix.length).trim(); if (!body) continue;
       const words = body.split(/\s+/); let name = words[0]?.toLowerCase() || ''; let args = words.slice(1); let command = commands.get(name);
       const maxParts = Math.min(5, words.length);

@@ -1,10 +1,15 @@
 import { getPermissionLevel } from '../../core/permissions.js';
 import { ensureGroup, getGroup, updateGroup } from '../../database/index.js';
-import { forgetChat, parseNicks } from '../../services/togi-alive.js';
+import { forgetChat, MODES, modeOf, parseNicks } from '../../services/togi-alive.js';
 import { getAIProviders } from '../../services/togi-ai-config.js';
 
 const ON = ['on', 'ligar', 'ativar'];
 const OFF = ['off', 'desligar', 'desativar'];
+const MODE_TEXT = {
+  quieto: 'só falo quando me chamarem',
+  normal: 'entro na conversa de vez em quando e puxo assunto se o grupo parar',
+  falante: 'entro mais na conversa e puxo assunto mais vezes'
+};
 
 export default {
   name: 'togivivo',
@@ -24,13 +29,14 @@ export default {
       updateGroup(chat, { togi_alive: 1 });
       return reply(
         '🟢 *TOGI VIVO LIGADO*\n\n' +
-        'Agora eu acompanho a conversa. Qualquer um pode me chamar:\n' +
+        'Agora eu sou do grupo: entro no papo de vez em quando e puxo assunto se parar. Pra falar comigo na hora:\n' +
         '• falando *Togi* ou um apelido meu\n' +
         '• me marcando\n' +
         '• respondendo uma mensagem minha\n\n' +
         '🏷️ ADM cria apelidos: *.togivivo apelidos togizinho, robô*\n' +
+        '🎚️ Quanto eu falo: *.togivivo modo quieto / normal / falante*\n' +
         '🔎 Peça "Togi, pesquisa..." que eu procuro na web.\n\n' +
-        '🔒 Quando me chamam, as últimas mensagens do grupo vão para a IA (serviço externo) montar a resposta.\n' +
+        '🔒 Para eu conversar, as últimas mensagens do grupo vão para a IA (serviço externo).\n' +
         '🔴 Desligar: *.togivivo off*'
       );
     }
@@ -39,6 +45,13 @@ export default {
       updateGroup(chat, { togi_alive: 0 });
       forgetChat(chat);
       return reply('🔴 *Togi Vivo desligado.* Apaguei da memória as mensagens que eu tinha lido.');
+    }
+
+    if (sub === 'modo') {
+      const mode = String(args?.[1] || '').toLowerCase();
+      if (!Object.hasOwn(MODES, mode)) return reply('🎚️ Use *.togivivo modo quieto*, *normal* ou *falante*:\n' + Object.entries(MODE_TEXT).map(([name, text]) => `• *${name}*: ${text}`).join('\n'));
+      updateGroup(chat, { togi_alive_mode: mode });
+      return reply(`🎚️ Modo *${mode}*: ${MODE_TEXT[mode]}.`);
     }
 
     if (sub === 'apelidos' || sub === 'apelido') {
@@ -54,8 +67,10 @@ export default {
     const nicks = parseNicks(group?.togi_alive_nicks);
     return reply(
       `🤖 *TOGI VIVO:* ${Number(group?.togi_alive || 0) ? 'LIGADO 🟢' : 'DESLIGADO 🔴'}\n` +
+      `🎚️ Modo: *${modeOf(group)}* (${MODE_TEXT[modeOf(group)]})\n` +
       `🏷️ Apelidos: *${['togi', ...nicks].join(', ')}*\n\n` +
       '*.togivivo on* / *off*\n' +
+      '*.togivivo modo quieto / normal / falante*\n' +
       '*.togivivo apelidos nome1, nome2*'
     );
   }

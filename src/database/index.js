@@ -110,6 +110,8 @@ const migrations = [
   'ALTER TABLE groups ADD COLUMN sds_ai_lock_minutes INTEGER NOT NULL DEFAULT 10',
   'ALTER TABLE groups ADD COLUMN togi_alive INTEGER NOT NULL DEFAULT 0',
   "ALTER TABLE groups ADD COLUMN togi_alive_nicks TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE groups ADD COLUMN togi_alive_mode TEXT NOT NULL DEFAULT 'normal'",
+  'ALTER TABLE groups ADD COLUMN profanity_admins INTEGER NOT NULL DEFAULT 0',
   'CREATE TABLE IF NOT EXISTS security_strikes (group_jid TEXT NOT NULL,user_jid TEXT NOT NULL,kind TEXT NOT NULL,count INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL,PRIMARY KEY(group_jid,user_jid,kind))',
   'ALTER TABLE pets ADD COLUMN thirst INTEGER NOT NULL DEFAULT 100',
   'ALTER TABLE pets ADD COLUMN last_needs_update INTEGER NOT NULL DEFAULT 0',
@@ -211,10 +213,11 @@ export function resetUserAccount(jid, mode = 'tokens') {
 }
 export function addTokens(jid,amount){db.prepare('UPDATE users SET tokens=MAX(0,tokens+?) WHERE jid=?').run(Math.trunc(amount),jid);return getUser(jid);}
 export function spendTokens(jid,amount){const cost=Math.max(0,Math.trunc(amount));const result=db.prepare('UPDATE users SET tokens=tokens-? WHERE jid=? AND tokens>=?').run(cost,jid,cost);return result.changes>0;}
+export function listAliveGroups(){return db.prepare('SELECT jid FROM groups WHERE togi_alive=1').all().map(row=>row.jid);}
 export function getGroup(jid){return db.prepare('SELECT * FROM groups WHERE jid=?').get(jid);}
 export function getScheduledGroups(){return db.prepare('SELECT * FROM groups WHERE schedule_enabled=1').all();}
 export function ensureGroup(jid,subject=''){const value=String(subject||'');db.prepare("INSERT INTO groups (jid,subject) VALUES (?,?) ON CONFLICT(jid) DO UPDATE SET subject=CASE WHEN excluded.subject<>'' THEN excluded.subject ELSE groups.subject END").run(jid,value);return getGroup(jid);}
-export function updateGroup(jid,patch){const allowed=new Set(['subject','antilink','antiflood','anti_profanity','profanity_words','warn_limit','warn_timeout_ms','soadm_only','welcome_enabled','welcome_message','goodbye_enabled','goodbye_message','rules_text','schedule_enabled','close_time','open_time','schedule_last_action','sds_enabled','sds_words','sds_action','sds_warn_after','sds_mute_after','sds_mute_seconds','profanity_action','profanity_warn_after','profanity_mute_after','profanity_mute_seconds','sds_ai_rules','sds_ai_fights','sds_ai_notify','sds_ai_delete','sds_ai_demote','sds_ai_lock_minutes','togi_alive','togi_alive_nicks']);const keys=Object.keys(patch).filter(k=>allowed.has(k));if(!keys.length)return getGroup(jid);const set=keys.map(k=>`${k}=@${k}`).join(', ');db.prepare(`UPDATE groups SET ${set} WHERE jid=@jid`).run({...patch,jid});return getGroup(jid);}
+export function updateGroup(jid,patch){const allowed=new Set(['subject','antilink','antiflood','anti_profanity','profanity_words','warn_limit','warn_timeout_ms','soadm_only','welcome_enabled','welcome_message','goodbye_enabled','goodbye_message','rules_text','schedule_enabled','close_time','open_time','schedule_last_action','sds_enabled','sds_words','sds_action','sds_warn_after','sds_mute_after','sds_mute_seconds','profanity_action','profanity_warn_after','profanity_mute_after','profanity_mute_seconds','sds_ai_rules','sds_ai_fights','sds_ai_notify','sds_ai_delete','sds_ai_demote','sds_ai_lock_minutes','togi_alive','togi_alive_nicks','togi_alive_mode','profanity_admins']);const keys=Object.keys(patch).filter(k=>allowed.has(k));if(!keys.length)return getGroup(jid);const set=keys.map(k=>`${k}=@${k}`).join(', ');db.prepare(`UPDATE groups SET ${set} WHERE jid=@jid`).run({...patch,jid});return getGroup(jid);}
 export function getWarningConfig(groupJid){const group=ensureGroup(groupJid);return{limit:Math.max(1,Number(group.warn_limit||3)),timeoutMs:Math.max(0,Number(group.warn_timeout_ms||0))};}
 export function setWarningConfig(groupJid,limit){const value=Math.max(1,Math.min(20,Math.trunc(Number(limit))));ensureGroup(groupJid);updateGroup(groupJid,{warn_limit:value});return getWarningConfig(groupJid);}
 export function setWarningTimeout(groupJid,timeoutMs){const value=Math.max(0,Math.min(365*24*60*60*1000,Math.trunc(Number(timeoutMs))));ensureGroup(groupJid);updateGroup(groupJid,{warn_timeout_ms:value});return getWarningConfig(groupJid);}

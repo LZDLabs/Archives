@@ -1,7 +1,7 @@
 import { getPermissionLevel } from '../../core/permissions.js';
-import { getGroup, ensureGroup } from '../../database/index.js';
+import { getGroup, ensureGroup, updateGroup } from '../../database/index.js';
 import { setAntiProfanity, isAntiProfanityEnabled } from '../../services/anti-palavrao.js';
-import { configureSecurity, parseSecurityDuration } from '../../services/group-security.js';
+import { botAdmin, configureSecurity, parseSecurityDuration } from '../../services/group-security.js';
 
 export default {
   name: 'antipalavrao',
@@ -19,7 +19,17 @@ export default {
 
     if (sub === 'on' || sub === 'off') {
       setAntiProfanity(chat, sub === 'on');
-      return reply('🤬 Anti-palavrão: *' + (sub === 'on' ? 'ATIVADO ✅' : 'DESATIVADO ❌') + '*');
+      return reply('🤬 Anti-palavrão: *' + (sub === 'on' ? 'ATIVADO ✅' : 'DESATIVADO ❌') + '*' + (sub === 'on'
+        ? (await botAdmin(sock, chat) ? '' : '\n\n⚠️ *Não sou ADM aqui*: sem isso não consigo apagar mensagens.') +
+          (Number(getGroup(chat)?.profanity_admins || 0) ? '' : '\n\n👮 Mensagem de ADM não é apagada. Para apagar também: *.antipalavrao adm on*')
+        : ''));
+    }
+
+    if (sub === 'adm' || sub === 'adms') {
+      const opt = String(args?.[1] || '').toLowerCase();
+      if (!['on', 'off'].includes(opt)) return reply('⚙️ Use *.antipalavrao adm on* ou *.antipalavrao adm off*');
+      updateGroup(chat, { profanity_admins: opt === 'on' ? 1 : 0 });
+      return reply('👮 Apagar palavrão de ADM: *' + (opt === 'on' ? 'SIM' : 'NÃO') + '*');
     }
 
     if (sub === 'modo') {
@@ -48,11 +58,12 @@ export default {
     return reply(
       '🤬 *ANTI-PALAVRÃO*\n\n' +
       'Status: *' + (isAntiProfanityEnabled(chat) ? 'ATIVADO ✅' : 'DESATIVADO ❌') + '*\n' +
+      'Vale para ADM: *' + (Number(group?.profanity_admins || 0) ? 'SIM' : 'NÃO') + '*\n' +
       'Modo: *' + String(group?.profanity_action || 'warn').toUpperCase() + '*\n' +
       'Aviso após: *' + Number(group?.profanity_warn_after || 5) + '* exclusões\n' +
       'Mute após: *' + Number(group?.profanity_mute_after || 3) + '* mutes\n' +
       'Tempo de mute: *' + Math.round(Number(group?.profanity_mute_seconds || 600)/60) + ' min*\n\n' +
-      'Use *.antipalavrao on/off*, *.antipalavrao modo aviso/mute*, *.antipalavrao aviso 5* ou *.antipalavrao mute 3 10:00*.'
+      'Use *.antipalavrao on/off*, *.antipalavrao adm on/off*, *.antipalavrao modo aviso/mute*, *.antipalavrao aviso 5* ou *.antipalavrao mute 3 10:00*.'
     );
   }
 };

@@ -1,5 +1,5 @@
 // Cliente único de IA para a Togi AI e o SDS (Groq, Gemini ou Mistral).
-// - fila global: um pedido por vez, com intervalo mínimo;
+// - duas filas (conversa e SDS), um pedido por vez em cada, com intervalo mínimo;
 // - tenta de novo sozinho em erro do servidor (5xx), rede e demora;
 // - se uma IA estourar o limite grátis, recusar a chave ou pedir plano,
 //   passa para a próxima que tiver chave no .env e deixa a primeira
@@ -9,7 +9,7 @@ import { getAIProvider, getAIProviders } from './togi-ai-config.js';
 const MIN_GAP_MS = Number(process.env.MISTRAL_MIN_GAP_MS || 1200);
 const MAX_ATTEMPTS = 3;
 const cooldown = new Map(); // IA:modelo -> até quando não usar
-let chain = Promise.resolve();
+const chains = { chat: Promise.resolve(), sds: Promise.resolve() }; // o SDS não espera a conversa
 let lastAt = 0;
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -76,7 +76,7 @@ async function requestOnce(ai, body, timeoutMs, model, search) {
     const raw = Array.isArray(data) ? data[0] : data;
     const details = raw?.error?.message || raw?.message || raw?.detail || `HTTP ${response.status}`;
     const status = response.status;
-    if (status === 429 || /rate.?limit|quota|exhausted/i.test(details)) {
+    if (status === 429 || status === 413 || /rate.?limit|quota|exhausted/i.test(details)) {
       const wait = Number(response.headers.get('retry-after')) * 1000 || 0;
       throw Object.assign(new MistralError(`Limite de ${ai.name}: ${details}`, { status, kind: 'limite', ai }), { wait });
     }
@@ -125,13 +125,14 @@ async function tryProvider(ai, body, timeoutMs, label, model, search = false) {
 // light: usa o modelo leve (o SDS usa, para gastar menos do limite grátis).
 // search: pesquisa na web antes de responder (só a Groq tem).
 export function mistralChat(body, { timeoutMs = 30000, label = 'IA', light = false, search = false } = {}) {
-  const job = chain.then(async () => {
+  const lane = light ? 'sds' : 'chat';
+  const job = chains[lane].then(async () => {
     const all = getAIProviders();
     if (!all.length) throw new MistralError('Nenhuma chave de IA no .env.', { kind: 'sem-chave', ai: getAIProvider() });
     // Cada IA entra com o modelo pedido e, de reserva, o outro modelo dela.
     const options = all
       .filter(ai => !search || (ai.id === 'groq' && ai.model.startsWith('openai/gpt-oss')))
-      .flatMap(ai => [...new Set(light ? [ai.lightModel, ai.model] : [ai.model, ai.lightModel])].map(model => ({ ai, model, key: `${ai.id}:${model}` })));
+      .flatMap(ai => [...new Set(light || search ? [ai.lightModel, ai.model] : [ai.model, ai.lightModel])].map(model => ({ ai, model, key: `${ai.id}:${model}` })));
     if (!options.length) throw new MistralError('Pesquisa na web precisa da GROQ_API_KEY.', { kind: 'sem-pesquisa', ai: getAIProvider() });
     const until = option => cooldown.get(option.key) || 0;
     const now = Date.now();
@@ -148,6 +149,8 @@ export function mistralChat(body, { timeoutMs = 30000, label = 'IA', light = fal
       } catch (error) {
         lastError = error;
         if (!['limite', 'plano', 'chave', 'modelo'].includes(error?.kind)) break;
+        // Limite estourado só na pesquisa não tira o modelo da conversa normal.
+        if (search && error.kind === 'limite') { console.log(`[IA] ${label}: ${model}: ${error.message}`); continue; }
         const rest = error.kind === 'limite' ? Math.min(Math.max(error.wait || 0, 60000), 3600000) : 600000;
         cooldown.set(key, Date.now() + rest);
         if (['plano', 'chave'].includes(error.kind)) {
@@ -159,7 +162,7 @@ export function mistralChat(body, { timeoutMs = 30000, label = 'IA', light = fal
     }
     throw lastError;
   });
-  chain = job.catch(() => {});
+  chains[lane] = job.catch(() => {});
   return job;
 }
 

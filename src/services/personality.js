@@ -1,6 +1,7 @@
 // Lê o personalidade.md (raiz do projeto) e mantém a lista semanal de gírias.
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { cleanSearchText } from './ai-search.js';
 import { mistralChat } from './mistral-client.js';
 
 const FILE = process.env.PERSONALITY_FILE || fileURLToPath(new URL('../../personalidade.md', import.meta.url));
@@ -77,9 +78,4 @@ export async function refreshSlang() {
     console.log('[GÍRIAS] não consegui atualizar:', error?.message || error);
     return false;
   }
-}
-
-// A pesquisa da Groq deixa marcas de fonte no texto, tipo 【1†L3-L9】.
-export function cleanSearchText(text) {
-  return String(text || '').replace(/【[^】]*】/g, '').replace(/[ \t]{2,}/g, ' ').trim();
 }

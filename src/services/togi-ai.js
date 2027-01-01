@@ -1,5 +1,5 @@
 import { getTogiAIConfig } from './togi-ai-config.js';
-import { mistralChat } from './mistral-client.js';
+import { chatWithSearch } from './ai-search.js';
 import { personalityPrompt } from './personality.js';
 
 const sessions = new Map();
@@ -78,7 +78,7 @@ function buildSystemPrompt(userName, userId) {
 
 async function askMistralTogi(history, text, userName, userId) {
   const config = getTogiAIConfig();
-  return mistralChat({
+  return chatWithSearch({
     messages: [
       { role: 'system', content: buildSystemPrompt(userName, userId) },
       ...history.map(item => ({ role: item.role, content: item.text })),
@@ -86,7 +86,7 @@ async function askMistralTogi(history, text, userName, userId) {
     ],
     temperature: config.temperature,
     max_tokens: config.maxTokens
-  }, { timeoutMs: 30000, label: 'Togi AI' });
+  }, { question: text, timeoutMs: 30000, label: 'Togi AI' });
 }
 
 export async function askTogi(chat, sender, text, userName = 'Usuário') {

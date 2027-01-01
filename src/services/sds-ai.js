@@ -5,10 +5,16 @@ import { getPermissionLevel } from '../core/permissions.js';
 import { botAdmin, settingsFor } from './group-security.js';
 import { mistralChat } from './mistral-client.js';
 
-const BATCH_SIZE = 8;          // analisa quando junta 8 mensagens novas...
-const BATCH_WAIT_MS = 20000;   // ...ou 20 s depois da primeira
-const HOT_BATCH = 3;           // conversa esquentando: analisa mais cedo
+const BATCH_SIZE = 10;         // regras: analisa quando junta 10 mensagens novas...
+const BATCH_WAIT_MS = 30000;   // ...ou 30 s depois da primeira
 const MIN_GAP_MS = 12000;      // no mínimo 12 s entre análises do mesmo grupo
+// Briga: só chama a IA quando tem sinal de briga, e aí chama na hora.
+const HOT_WAIT_MS = 1000;
+const HOT_GAP_MS = 4000;
+const HEAT_WINDOW_MS = 90 * 1000;
+const FIGHT_CONTEXT_MS = 3 * 60 * 1000;
+const STALE_MS = 45 * 1000;    // resposta que demorou mais que isso não vira aviso atrasado
+const FIGHT_COOLDOWN_MS = 3 * 60 * 1000;
 const CONTEXT = 25;            // mensagens de contexto enviadas para a IA
 const CALM_COOLDOWN_MS = 10 * 60 * 1000;
 
@@ -19,7 +25,7 @@ const log = (...a) => console.log('[SDS-IA]', ...a);
 
 function stateFor(chat) {
   if (!groups.has(chat)) {
-    groups.set(chat, { msgs: [], seq: 0, timer: null, busy: false, lastCall: 0, lock: null, lastCalm: 0, meta: null, metaAt: 0 });
+    groups.set(chat, { msgs: [], seq: 0, timer: null, due: 0, busy: false, lastCall: 0, lock: null, lastCalm: 0, lastFight: 0, heatPause: 0, meta: null, metaAt: 0 });
   }
   return groups.get(chat);
 }
@@ -52,10 +58,14 @@ export async function getGroupRules(sock, chat) {
 
 const tag = jid => '@' + String(jid || '').split('@')[0].split(':')[0];
 
-function looksHeated(text) {
-  const letters = text.replace(/[^a-zA-ZÀ-ú]/g, '');
-  const caps = letters.length >= 8 && letters.replace(/[^A-ZÀ-Ý]/g, '').length / letters.length > 0.7;
-  return caps || /[!?]{3,}/.test(text) || /\b(vai se|vsf|vtnc|tnc|fdp|cala a boca|lixo|idiota|otario|otário|arrombad|desgra[cç]ad|vou te|te pego|seu m[eé]rda)/i.test(text);
+// Sinal de briga é ofensa PARA alguém. Palavrão solto ("que merda", "caralho kkk") não conta.
+const THREAT = /\b(vou te (pegar|quebrar|bater|matar|achar|arrebentar)|te (pego|quebro|mato|arrebento|acho) (na|la|lá|aqui|amanha|depois|todo)|cola aqui|vem (na mao|x1 na vida)|sei onde (vc|voce) mora|quero te ver na rua)\b/;
+const INSULT = /\b(vai (se|te) (fod\w*|fud\w*|lascar|ferrar)|vai tomar no\w* \w+|vai a merda|vai pra (merda|pqp)|vsf|vtnc|vtmnc|tnc|tmnc|fdp|filh[oa] da puta|cala a boca|cala essa boca|arrombad\w|desgracad\w|otari\w|idiota|imbecil|babaca|corno|lixo|verme|escrot\w|nojent\w|retardad\w|burr[oa]|trouxa|ridicul\w|vagabund\w|seu merda|sua merda|seu bosta|ninguem (te )?(perguntou|gosta de (vc|voce))|te odeio|se enxerga|(quer|ta querendo) briga\w?|mete o pe|some daqui)\b/;
+const plain = text => String(text || '').normalize('NFKC').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+export function looksHeated(text) {
+  const t = plain(text);
+  return INSULT.test(t) || THREAT.test(t);
 }
 
 // ===== Chamada da IA (mesma conta Mistral da Togi AI) =====
@@ -157,6 +167,8 @@ async function punishRule(sock, chat, msg, violation, settings) {
 
 async function handleFight(sock, chat, st, fight, byId, settings) {
   const people = [...new Set(fight.ids.map(id => byId.get(id)?.sender).filter(Boolean))];
+  // Fechar o grupo só com briga de verdade: pelo menos 2 pessoas, ou ameaça grave.
+  if (fight.level === 2 && people.length < 2) fight.level = 1;
   if (fight.level === 1) {
     if (Date.now() - st.lastCalm < CALM_COOLDOWN_MS) return;
     st.lastCalm = Date.now();
@@ -167,6 +179,9 @@ async function handleFight(sock, chat, st, fight, byId, settings) {
     return;
   }
   if (st.lock && st.lock.until > Date.now()) return;
+  if (Date.now() - st.lastFight < FIGHT_COOLDOWN_MS) return;
+  st.lastFight = Date.now();
+  st.msgs = []; // já tratada: não avisa a mesma briga de novo
 
   if (!await botAdmin(sock, chat)) {
     await sock.sendMessage(chat, { text: `🚨 *BRIGA DETECTADA* ${people.map(tag).join(' ')}\nParem agora. (Eu fecharia o grupo, mas não sou ADM aqui.)`, mentions: people }).catch(() => {});
@@ -236,32 +251,53 @@ async function handleLockedAdmin(sock, chat, st, entry, settings) {
   }
 }
 
+const recentHeat = st => st.msgs.filter(m => m.heated && Date.now() - m.at < HEAT_WINDOW_MS);
+const isHot = st => {
+  const heat = recentHeat(st);
+  if (heat.some(m => !m.done && THREAT.test(plain(m.text)))) return true;
+  return heat.length >= 2 && Date.now() >= st.heatPause;
+};
+
+// Agenda a análise; se já tiver uma marcada para antes, mantém.
+function schedule(sock, chat, st, ms) {
+  const due = Date.now() + ms;
+  if (st.timer && st.due <= due) return;
+  clearTimeout(st.timer);
+  st.due = due;
+  st.timer = setTimeout(() => analyze(sock, chat).catch(() => {}), ms);
+  st.timer.unref?.();
+}
+
 async function analyze(sock, chat) {
   const st = stateFor(chat);
-  clearTimeout(st.timer); st.timer = null;
+  clearTimeout(st.timer); st.timer = null; st.due = 0;
   if (st.busy) return;
   const pending = st.msgs.filter(m => !m.done);
   if (!pending.length) return;
-  const wait = MIN_GAP_MS - (Date.now() - st.lastCall);
-  if (wait > 0) { st.timer = setTimeout(() => analyze(sock, chat).catch(() => {}), wait); st.timer.unref?.(); return; }
+  const gap = isHot(st) ? HOT_GAP_MS : MIN_GAP_MS;
+  const wait = gap - (Date.now() - st.lastCall);
+  if (wait > 0) { schedule(sock, chat, st, wait); return; }
 
   const group = getGroup(chat);
   const settings = getAiSettings(group);
   if (!settings.rules && !settings.fights) { st.msgs = []; return; }
 
   st.busy = true; st.lastCall = Date.now();
+  const hot = settings.fights && isHot(st);
   for (const m of pending) m.done = true;
   try {
     const rules = settings.rules ? await getGroupRules(sock, chat) : '';
     const wantRules = settings.rules && rules.length > 10;
-    if (!wantRules && !settings.fights) return;
+    const wantFights = hot;
+    if (!wantRules && !wantFights) return;
 
-    const context = st.msgs.slice(-CONTEXT);
+    const startedAt = Date.now();
+    const context = st.msgs.filter(m => startedAt - m.at < FIGHT_CONTEXT_MS).slice(-CONTEXT);
     const byId = new Map(context.map(m => [m.id, m]));
     const pendingIds = new Set(pending.map(m => m.id));
-    const lines = context.map(m => `[${m.id}]${pendingIds.has(m.id) ? ' (NOVA)' : ''} ${m.name}: ${m.text.replace(/\s+/g, ' ').slice(0, 300)}`);
+    const lines = context.map(m => `[${m.id}]${pendingIds.has(m.id) ? ' (NOVA)' : ''} (há ${Math.round((startedAt - m.at) / 1000)}s) ${m.name}: ${m.text.replace(/\s+/g, ' ').slice(0, 300)}`);
 
-    const result = await askModerator(rules, lines, wantRules, settings.fights);
+    const result = await askModerator(rules, lines, wantRules, wantFights);
     log(`análise de ${pending.length} msg(s): briga nível ${result.fight.level}, ${result.violations.length} violação(ões)`);
 
     if (wantRules) {
@@ -272,21 +308,35 @@ async function analyze(sock, chat) {
         await punishRule(sock, chat, msg, v, settings);
       }
     }
-    if (settings.fights && result.fight.level >= 1) await handleFight(sock, chat, st, result.fight, byId, settings);
+    // IA disse que é só zoeira: não pergunta de novo a cada xingamento.
+    if (wantFights && result.fight.level <= 1) st.heatPause = Date.now() + (result.fight.level ? 10000 : 30000);
+    if (wantFights && result.fight.level >= 1) {
+      if (Date.now() - startedAt > STALE_MS) log('resposta da IA chegou tarde, não aviso briga velha');
+      else await handleFight(sock, chat, st, result.fight, byId, settings);
+    }
   } catch (error) {
     if (error?.kind === 'sem-chave') {
-      if (!warnedNoKey) { warnedNoKey = true; log('IA do SDS desligada: MISTRAL_API_KEY não configurada.'); }
+      if (!warnedNoKey) { warnedNoKey = true; log('IA do SDS desligada: nenhuma chave de IA no .env.'); }
     } else {
       log('falha na análise:', error?.message || error);
     }
+    // Sem IA (limite, queda): se está claramente pegando fogo, pelo menos pede calma.
+    const heat = recentHeat(st);
+    const people = [...new Set(heat.map(m => m.sender))];
+    if (settings.fights && heat.length >= 4 && people.length >= 2) {
+      await handleFight(sock, chat, st, { level: 1, ids: heat.map(m => m.id), summary: '' }, new Map(heat.map(m => [m.id, m])), settings);
+    }
   } finally {
     st.busy = false;
-    if (st.msgs.some(m => !m.done)) { st.timer = setTimeout(() => analyze(sock, chat).catch(() => {}), MIN_GAP_MS); st.timer.unref?.(); }
+    if (st.msgs.some(m => !m.done)) {
+      if (settings.fights && isHot(st)) schedule(sock, chat, st, HOT_GAP_MS);
+      else if (settings.rules) schedule(sock, chat, st, MIN_GAP_MS);
+    }
   }
 }
 
 // Chamado para cada mensagem de grupo (sem travar o resto do bot).
-export async function observeGroupMessage({ sock, chat, message, sender, text, userName, prefix = '.' }) {
+export async function observeGroupMessage({ sock, chat, message, sender, text, userName, prefix = '.', moderated = false }) {
   if (!chat?.endsWith('@g.us') || !text) return;
   const group = getGroup(chat);
   const settings = getAiSettings(group);
@@ -300,6 +350,9 @@ export async function observeGroupMessage({ sock, chat, message, sender, text, u
     name: String(userName || tag(sender)).slice(0, 40),
     text: String(text),
     message,
+    at: Date.now(),
+    heated: looksHeated(String(text)),
+    punished: moderated, // já apagada pelo filtro de palavras: não pune de novo
     done: false
   };
 
@@ -312,11 +365,6 @@ export async function observeGroupMessage({ sock, chat, message, sender, text, u
   if (st.msgs.length > 60) st.msgs.splice(0, st.msgs.length - 60);
 
   const pending = st.msgs.filter(m => !m.done);
-  const hot = settings.fights && pending.filter(m => looksHeated(m.text)).length >= 2;
-  if (pending.length >= BATCH_SIZE || (hot && pending.length >= HOT_BATCH)) {
-    await analyze(sock, chat);
-  } else if (!st.timer) {
-    st.timer = setTimeout(() => analyze(sock, chat).catch(() => {}), BATCH_WAIT_MS);
-    st.timer.unref?.();
-  }
+  if (settings.fights && entry.heated && isHot(st)) schedule(sock, chat, st, HOT_WAIT_MS);
+  else if (settings.rules) schedule(sock, chat, st, pending.length >= BATCH_SIZE ? 0 : BATCH_WAIT_MS);
 }

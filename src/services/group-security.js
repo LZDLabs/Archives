@@ -3,20 +3,6 @@ import { findBadWord, findProfanity } from './anti-palavrao.js';
 import { getPermissionLevel } from '../core/permissions.js';
 import { getText } from '../utils/message.js';
 
-function normalize(value) {
-  return String(value || '')
-    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[@4]/g, 'a').replace(/3/g, 'e').replace(/[1!|]/g, 'i')
-    .replace(/0/g, 'o').replace(/[5$]/g, 's').replace(/7/g, 't')
-    .replace(/8/g, 'b').replace(/9/g, 'g')
-    .replace(/(.)\1{2,}/g, '$1');
-}
-
-function compact(value) {
-  return normalize(value).replace(/[^a-z0-9]+/g, '');
-}
-
 function readWords(group) {
   try {
     const words = JSON.parse(group?.sds_words || '[]');
@@ -44,19 +30,27 @@ function normalizeAction(value) {
   return String(value || '').toLowerCase() === 'mute' ? 'mute' : 'warn';
 }
 
-export function botAdmin(sock, chat) {
-  return sock.groupMetadata(chat).then(metadata => {
-    const ids = [sock?.user?.id, sock?.user?.jid, sock?.user?.phoneNumber]
-      .map(value => compact(value))
-      .filter(Boolean);
-    return (metadata?.participants || []).some(participant => {
-      const pids = [participant?.id, participant?.jid, participant?.phoneNumber]
-        .map(value => compact(value))
-        .filter(Boolean);
-      return pids.some(id => ids.includes(id)) && ['admin', 'superadmin'].includes(participant?.admin);
-    });
-  }).catch(() => false);
+// Só os números do JID, sem o aparelho: "5516...:3@s.whatsapp.net" -> "5516...".
+// Antes o ":3" ia junto na comparação e o bot sempre achava que não era ADM.
+const jidDigits = value => String(value || '').split('@')[0].split(':')[0].replace(/\D/g, '');
+const adminCache = new Map(); // grupo -> até quando confiar que o bot é ADM
+
+export async function botAdmin(sock, chat) {
+  if ((adminCache.get(chat) || 0) > Date.now()) return true;
+  let metadata;
+  try {
+    metadata = await sock.groupMetadata(chat);
+  } catch {
+    return true; // não deu para conferir: tenta mesmo assim
+  }
+  const ids = [sock?.user?.id, sock?.user?.lid, sock?.user?.jid, sock?.user?.phoneNumber, process.env.PAIRING_PHONE].map(jidDigits).filter(Boolean);
+  const admin = (metadata?.participants || []).some(p =>
+    ['admin', 'superadmin'].includes(p?.admin) && [p.id, p.jid, p.lid, p.phoneNumber].map(jidDigits).some(id => id && ids.includes(id)));
+  if (admin) adminCache.set(chat, Date.now() + 2 * 60 * 1000);
+  return admin;
 }
+
+const notAdminNotice = new Map();
 
 export function settingsFor(group, kind) {
   const sds = kind === 'sds';
@@ -123,10 +117,17 @@ export async function moderateGroupMessage({ sock, chat, message, sender }) {
   if (!found) return { moderated: false };
 
   const permission = await getPermissionLevel({ sock, chat, jid: sender, message }).catch(() => 1);
-  // Dono do Togi e ADMs do grupo nunca sofrem punição automática.
-  if (permission >= 3) return { moderated: false };
+  // Dono do Togi e ADMs não são punidos. Com ".antipalavrao adm on" a mensagem
+  // deles também é apagada, mas sem contar infração nem mutar.
+  const staff = permission >= 3;
+  if (staff && !(kind === 'profanity' && Number(group?.profanity_admins || 0) === 1)) return { moderated: false, reason: 'staff' };
 
   if (!await botAdmin(sock, chat)) {
+    console.log(`[SEGURANÇA] palavra detectada em ${chat}, mas o bot não é ADM.`);
+    if (Date.now() - (notAdminNotice.get(chat) || 0) > 60 * 60 * 1000) {
+      notAdminNotice.set(chat, Date.now());
+      await sock.sendMessage(chat, { text: '⚠️ Detectei uma palavra proibida, mas *não sou ADM* aqui e não consigo apagar. Me coloquem como ADM.' }).catch(() => {});
+    }
     return { moderated: false, reason: 'bot-not-admin', kind, word: found };
   }
 
@@ -145,6 +146,8 @@ export async function moderateGroupMessage({ sock, chat, message, sender }) {
   } catch (error) {
     return { moderated: false, reason: 'delete-failed', kind, word: found, error: error?.message || String(error) };
   }
+
+  if (staff) return { moderated: true, kind, word: found, count: 0, muted: false, warning: false };
 
   const settings = settingsFor(group, kind);
   const strike = incrementSecurityStrike(chat, sender, kind);

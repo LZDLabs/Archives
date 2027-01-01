@@ -15,7 +15,7 @@ import { getPermissionLevel, isOwnerMessage } from './core/permissions.js';
 import { scheduleSupabaseSync } from './services/supabase-persistence.js';
 import { hasFpsGame, handleFpsInput } from './services/fps/session.js';
 import { observeGroupMessage } from './services/sds-ai.js';
-import { observeAlive } from './services/togi-alive.js';
+import { observeAlive, startAliveTopics } from './services/togi-alive.js';
 import { queueSendsPerChat } from './utils/send-queue.js';
 import { startYtDlpAutoUpdate } from './services/music/ytdlp-update.js';
 import { requestPairingCodeChecked, explainPairingRefusal } from './services/pairing-code.js';
@@ -61,6 +61,9 @@ function normalizeJid(value) { const raw = String(value || '').trim(); if (!raw)
 function jidNumber(value) { return normalizePhone(String(value || '').split('@')[0].split(':')[0]); }
 function getSelfJids(sock, pairingPhone) { const values = [sock?.user?.id, sock?.user?.jid, pairingPhone ? `${pairingPhone}@s.whatsapp.net` : '']; return [...new Set(values.map(normalizeJid).filter(Boolean))]; }
 function isSelfMessage(message, sock, pairingPhone) { if (message?.key?.fromMe) return true; const selfNumbers = new Set(getSelfJids(sock, pairingPhone).map(jidNumber).filter(Boolean)); if (!selfNumbers.size) return false; const candidates = [message?.key?.participantPn, message?.key?.senderPn, message?.key?.participant, message?.key?.remoteJidAlt, message?.key?.remoteJid].map(jidNumber).filter(Boolean); return candidates.some(number => selfNumbers.has(number)); }
+// Mensagem atrasada (chegou de uma vez depois de uma queda): não vira aviso de
+// briga nem conversa do Togi Vivo fora de hora.
+function isOldMessage(message) { const at = Number(message?.messageTimestamp || 0) * 1000; return at > 0 && Date.now() - at > 90000; }
 async function withTimeout(promise, timeoutMs, label) { let timer; try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${label} excedeu ${timeoutMs}ms`)), timeoutMs); timer.unref?.(); })]); } finally { clearTimeout(timer); } }
 async function reactToCommand(sock, message, command) { const emoji = getCommandReaction(command); if (!emoji) return; try { await withTimeout(sock.sendMessage(message.key.remoteJid, { react: { text: emoji, key: message.key } }), 10000, 'Reação'); } catch (error) { logger.debug({ err: error }, 'Não foi possível reagir ao comando.'); } }
 function getMentionedJids(message) { const context = message?.message?.extendedTextMessage?.contextInfo || message?.message?.imageMessage?.contextInfo || message?.message?.videoMessage?.contextInfo || message?.message?.documentMessage?.contextInfo; return Array.isArray(context?.mentionedJid) ? context.mentionedJid : []; }
@@ -240,6 +243,7 @@ async function startBot() {
   sock.ev.on('creds.update', saveCreds);
   queueSendsPerChat(sock);
   startYtDlpAutoUpdate();
+  startAliveTopics(() => activeSock);
   const pairingPhone = normalizePhone(config.connection.pairingPhone);
   let pairingRequested = false;
   let connectionClosed = false;
@@ -392,14 +396,14 @@ async function startBot() {
         }
       }
       try { await handleAfk(sock, message, effectiveSender, sender, pairingPhone, isGroup, reply, !isAfkToggle); } catch (error) { logger.debug({ err: error }, 'Falha ao processar AFK.'); }
-      if (isGroup && !message.key.fromMe && !isAfkToggle && !['sds','antipalavrao','antipalavras'].includes(parsedCommandName)) { try { const moderated = await moderateGroupMessage({ sock, chat, message, sender: effectiveSender }); if (moderated?.moderated) continue; } catch (error) { logError('❌ ERRO NO SISTEMA DE SEGURANÇA', [`👥 Grupo: ${chat}`, `👤 Usuário: ${displayJid(effectiveSender)}`, `💥 ${error?.message || 'Erro desconhecido'}`]); } }
+      if (isGroup && !message.key.fromMe && !isAfkToggle && !['sds','antipalavrao','antipalavras'].includes(parsedCommandName)) { try { const moderated = await moderateGroupMessage({ sock, chat, message, sender: effectiveSender }); if (moderated?.moderated) { if (text && !isOldMessage(message)) observeGroupMessage({ sock, chat, message, sender: effectiveSender, text, userName, prefix: config.bot.prefix, moderated: true }).catch(() => {}); continue; } } catch (error) { logError('❌ ERRO NO SISTEMA DE SEGURANÇA', [`👥 Grupo: ${chat}`, `👤 Usuário: ${displayJid(effectiveSender)}`, `💥 ${error?.message || 'Erro desconhecido'}`]); } }
       // SDS com IA (regras do grupo e brigas): roda em segundo plano, não atrasa os comandos.
-      if (isGroup && !message.key.fromMe && text) observeGroupMessage({ sock, chat, message, sender: effectiveSender, text, userName, prefix: config.bot.prefix }).catch(error => console.log('[SDS-IA] erro:', error?.message || error));
+      if (isGroup && !message.key.fromMe && text && !isOldMessage(message)) observeGroupMessage({ sock, chat, message, sender: effectiveSender, text, userName, prefix: config.bot.prefix }).catch(error => console.log('[SDS-IA] erro:', error?.message || error));
       // Togi FPS: com partida aberta, os números dos botões (ex.: 225) controlam o jogo sem prefixo.
       if (!text.startsWith(config.bot.prefix) && hasFpsGame(chat, effectiveSender)) { try { if (await handleFpsInput({ sock, chat, sender: effectiveSender, message, text, prefix: config.bot.prefix })) continue; } catch (error) { logError('❌ ERRO NO TOGI FPS', [`👥 Grupo: ${displayChat(chat, isGroup)}`, `💥 ${error?.message || 'Erro desconhecido'}`]); continue; } }
       if (!text.startsWith(config.bot.prefix) && isTogiActive(chat, effectiveSender)) { try { const answer = await askTogi(chat, effectiveSender, text, userName); if (answer) await reply(answer); } catch (error) { logError('❌ ERRO NA TOGI AI', [`👤 Usuário: ${userName || displayJid(effectiveSender)}`, `👥 Grupo: ${displayChat(chat, isGroup)}`, `💥 ${error?.message || 'Erro desconhecido'}`]); if (error?.name !== 'AbortError') await reply(`❌ A Togi AI não conseguiu responder agora: ${explainMistralError(error)}`); } continue; }
       // Togi Vivo: acompanha a conversa e responde em segundo plano quando é chamado.
-      if (!text.startsWith(config.bot.prefix)) { if (isGroup) observeAlive({ sock, chat, message, sender: effectiveSender, text, userName }).catch(error => console.log('[TOGI VIVO] erro:', error?.message || error)); continue; }
+      if (!text.startsWith(config.bot.prefix)) { if (isGroup && !isOldMessage(message)) observeAlive({ sock, chat, message, sender: effectiveSender, text, userName }).catch(error => console.log('[TOGI VIVO] erro:', error?.message || error)); continue; }
       const body = text.slice(config.bot.prefix.length).trim(); if (!body) continue;
       const words = body.split(/\s+/); let name = words[0]?.toLowerCase() || ''; let args = words.slice(1); let command = commands.get(name);
       const maxParts = Math.min(5, words.length);

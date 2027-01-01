@@ -1,6 +1,7 @@
 // Diagnóstico rápido: node scripts/diagnostico.mjs
 import 'dotenv/config';
 import { testAIProvider, explainMistralError } from '../src/services/mistral-client.js';
+import { searchWeb } from '../src/services/ai-search.js';
 import { getAIProviders } from '../src/services/togi-ai-config.js';
 
 const line = () => console.log('━'.repeat(40));
@@ -19,6 +20,11 @@ for (const [i, ai] of providers.entries()) {
     console.log(`  Teste real: ❌ ${error.message}`);
     console.log(`  Explicação: ${explainMistralError(error)}`);
   }
+}
+
+if (providers.length) {
+  try { console.log(`🔎 Pesquisa na web: ✅ ${(await searchWeb('principal notícia do Brasil hoje')).replace(/\s+/g, ' ').slice(0, 200)}`); }
+  catch (error) { console.log(`🔎 Pesquisa na web: ❌ ${error.message}`); }
 }
 
 line();

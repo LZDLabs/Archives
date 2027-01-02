@@ -26,6 +26,9 @@ const PROVIDERS = {
     // grátis, então um também serve de reserva do outro.
     lightModelEnv: 'GROQ_MODEL_LEVE',
     lightModel: 'openai/gpt-oss-20b',
+    // modelo que enxerga imagem (figurinhas do Togi Vivo)
+    visionModelEnv: 'GROQ_MODEL_VISAO',
+    visionModel: 'qwen/qwen3.8-27b',
     keysUrl: 'console.groq.com/keys'
   },
   gemini: {
@@ -36,6 +39,8 @@ const PROVIDERS = {
     model: 'gemini-flash-latest',
     lightModelEnv: 'GEMINI_MODEL_LEVE',
     lightModel: 'gemini-flash-lite-latest',
+    visionModelEnv: 'GEMINI_MODEL_VISAO',
+    visionModel: 'gemini-flash-lite-latest',
     keysUrl: 'aistudio.google.com/apikey'
   },
   mistral: {
@@ -58,7 +63,8 @@ function build(id) {
   const pick = (env, fallback) => { const value = readEnv(env, fallback); return RETIRED.test(value) ? fallback : value; };
   const model = pick(p.modelEnv, p.model);
   const lightModel = p.lightModelEnv ? pick(p.lightModelEnv, p.lightModel) : model;
-  return { id, ...p, apiKey: readEnv(p.keyEnv), model, lightModel };
+  const visionModel = p.visionModel ? pick(p.visionModelEnv, p.visionModel) : '';
+  return { id, ...p, apiKey: readEnv(p.keyEnv), model, lightModel, visionModel };
 }
 
 // Todas as IAs com chave, na ordem em que serão tentadas.

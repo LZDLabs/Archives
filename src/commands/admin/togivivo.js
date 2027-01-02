@@ -36,7 +36,7 @@ export default {
         '🏷️ ADM cria apelidos: *.togivivo apelidos togizinho, robô*\n' +
         '🎚️ Quanto eu falo: *.togivivo modo quieto / normal / falante*\n' +
         '🔎 Peça "Togi, pesquisa..." que eu procuro na web.\n\n' +
-        '🔒 Para eu conversar, as últimas mensagens do grupo vão para a IA (serviço externo).\n' +
+        '🔒 Guardo as mensagens por até 3 dias para lembrar do papo, e parte delas e as figurinhas vão para a IA (serviço externo).\n' +
         '🔴 Desligar: *.togivivo off*'
       );
     }
@@ -44,7 +44,7 @@ export default {
     if (OFF.includes(sub)) {
       updateGroup(chat, { togi_alive: 0 });
       forgetChat(chat);
-      return reply('🔴 *Togi Vivo desligado.* Apaguei da memória as mensagens que eu tinha lido.');
+      return reply('🔴 *Togi Vivo desligado.* Apaguei as mensagens e figurinhas que eu tinha guardado.');
     }
 
     if (sub === 'modo') {

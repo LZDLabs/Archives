@@ -9,7 +9,7 @@ import { getAIProvider, getAIProviders } from './togi-ai-config.js';
 const MIN_GAP_MS = Number(process.env.MISTRAL_MIN_GAP_MS || 1200);
 const MAX_ATTEMPTS = 3;
 const cooldown = new Map(); // IA:modelo -> até quando não usar
-const chains = { chat: Promise.resolve(), sds: Promise.resolve() }; // o SDS não espera a conversa
+const chains = { chat: Promise.resolve(), sds: Promise.resolve(), vision: Promise.resolve() }; // o SDS não espera a conversa
 let lastAt = 0;
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -47,8 +47,12 @@ async function requestOnce(ai, body, timeoutMs, model, search) {
   if (ai.id === 'gemini' && payload.max_tokens) payload.max_tokens = Math.max(payload.max_tokens * 4, 2048);
   // Os gpt-oss da Groq também "pensam" e isso conta no limite de tokens.
   if (ai.id === 'groq' && model.startsWith('openai/gpt-oss')) {
-    payload.reasoning_effort = 'low';
-    if (payload.max_tokens) payload.max_tokens += search ? 2000 : 700;
+    payload.reasoning_effort ||= 'low';
+    if (payload.max_tokens) payload.max_tokens += search || payload.reasoning_effort !== 'low' ? 2000 : 700;
+  } else if (ai.id === 'groq' && model.startsWith('qwen/')) {
+    payload.reasoning_effort = 'none';
+  } else {
+    delete payload.reasoning_effort;
   }
   if (search) {
     payload.tools = [{ type: 'browser_search' }];
@@ -95,10 +99,10 @@ async function requestOnce(ai, body, timeoutMs, model, search) {
   return text;
 }
 
-async function tryProvider(ai, body, timeoutMs, label, model, search = false) {
+async function tryProvider(ai, body, timeoutMs, label, model, once = false, search = once) {
   let lastError;
   // pesquisa é demorada: uma tentativa só, para não travar a fila
-  const maxAttempts = search ? 1 : MAX_ATTEMPTS;
+  const maxAttempts = once ? 1 : MAX_ATTEMPTS;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const wait = MIN_GAP_MS - (Date.now() - lastAt);
     if (wait > 0) await sleep(wait);
@@ -123,16 +127,18 @@ async function tryProvider(ai, body, timeoutMs, label, model, search = false) {
 
 // body: { messages, temperature, max_tokens, response_format, ... }
 // light: usa o modelo leve (o SDS usa, para gastar menos do limite grátis).
+// vision: a mensagem tem imagem; usa só modelos que enxergam.
 // search: pesquisa na web antes de responder (só a Groq tem).
-export function mistralChat(body, { timeoutMs = 30000, label = 'IA', light = false, search = false } = {}) {
-  const lane = light ? 'sds' : 'chat';
+export function mistralChat(body, { timeoutMs = 30000, label = 'IA', light = false, search = false, vision = false } = {}) {
+  const lane = vision ? 'vision' : light ? 'sds' : 'chat';
   const job = chains[lane].then(async () => {
     const all = getAIProviders();
     if (!all.length) throw new MistralError('Nenhuma chave de IA no .env.', { kind: 'sem-chave', ai: getAIProvider() });
     // Cada IA entra com o modelo pedido e, de reserva, o outro modelo dela.
     const options = all
       .filter(ai => !search || (ai.id === 'groq' && ai.model.startsWith('openai/gpt-oss')))
-      .flatMap(ai => [...new Set(light || search ? [ai.lightModel, ai.model] : [ai.model, ai.lightModel])].map(model => ({ ai, model, key: `${ai.id}:${model}` })));
+      .flatMap(ai => (vision ? [ai.visionModel].filter(Boolean) : [...new Set(light || search ? [ai.lightModel, ai.model] : [ai.model, ai.lightModel])]).map(model => ({ ai, model, key: `${ai.id}:${model}` })));
+    if (!options.length && vision) throw new MistralError('Nenhuma IA com chave enxerga imagem.', { kind: 'sem-visao', ai: getAIProvider() });
     if (!options.length) throw new MistralError('Pesquisa na web precisa da GROQ_API_KEY.', { kind: 'sem-pesquisa', ai: getAIProvider() });
     const until = option => cooldown.get(option.key) || 0;
     const now = Date.now();
@@ -145,7 +151,7 @@ export function mistralChat(body, { timeoutMs = 30000, label = 'IA', light = fal
       const { ai, model, key } = option;
       if (skip.has(ai.id)) continue;
       try {
-        return await tryProvider(ai, body, timeoutMs, label, model, search);
+        return await tryProvider(ai, body, timeoutMs, label, model, search || vision, search);
       } catch (error) {
         lastError = error;
         if (!['limite', 'plano', 'chave', 'modelo'].includes(error?.kind)) break;

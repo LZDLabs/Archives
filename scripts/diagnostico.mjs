@@ -1,7 +1,9 @@
 // Diagnóstico rápido: node scripts/diagnostico.mjs
 import 'dotenv/config';
+import sharp from 'sharp';
 import { testAIProvider, explainMistralError } from '../src/services/mistral-client.js';
 import { searchWeb } from '../src/services/ai-search.js';
+import { look } from '../src/services/alive-stickers.js';
 import { getAIProviders } from '../src/services/togi-ai-config.js';
 
 const line = () => console.log('━'.repeat(40));
@@ -25,6 +27,12 @@ for (const [i, ai] of providers.entries()) {
 if (providers.length) {
   try { console.log(`🔎 Pesquisa na web: ✅ ${(await searchWeb('principal notícia do Brasil hoje')).replace(/\s+/g, ' ').slice(0, 200)}`); }
   catch (error) { console.log(`🔎 Pesquisa na web: ❌ ${error.message}`); }
+  // Figurinha de teste: um quadrado vermelho.
+  try {
+    const red = await sharp({ create: { width: 128, height: 128, channels: 3, background: '#ff0000' } }).webp().toBuffer();
+    const seen = await look(red);
+    console.log(`🖼️ Ver figurinhas: ${/vermelh/i.test(seen.description) ? '✅' : '⚠️ respondeu, mas não acertou o vermelho:'} ${seen.description}`);
+  } catch (error) { console.log(`🖼️ Ver figurinhas: ❌ ${error.message}`); }
 }
 
 line();

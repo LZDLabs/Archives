@@ -10,6 +10,7 @@ import { mistralChat } from './mistral-client.js';
 const DIR = process.env.ALIVE_STICKER_DIR || './data/figurinhas';
 const MAX_BYTES = 1024 * 1024;
 const MAX_DAY = Number(process.env.TOGI_VIVO_FIGURINHAS_DIA || 80); // análises por dia
+export const ACCOUNT = '@conta'; // figurinhas da conta do bot: valem em todos os grupos
 const HOUR = 60 * 60 * 1000;
 const used = { day: '', count: 0 };
 const fileOf = hash => path.join(DIR, `${hash}.webp`);
@@ -21,6 +22,8 @@ function takeTurn() {
   used.count += 1;
   return true;
 }
+
+const hashOf = sticker => Buffer.from(sticker?.fileSha256?.length ? sticker.fileSha256 : sticker?.fileEncSha256 || []).toString('hex');
 
 async function download(sticker) {
   const chunks = [];
@@ -60,7 +63,7 @@ const working = new Map();
 
 // Devolve a descrição, ou '' se não deu para ver.
 export async function seeSticker(chat, sticker) {
-  const hash = Buffer.from(sticker?.fileSha256 || []).toString('hex');
+  const hash = hashOf(sticker);
   if (!hash) return '';
   const known = findAliveSticker(hash);
   if (known) {
@@ -89,16 +92,55 @@ export async function seeSticker(chat, sticker) {
   }
 }
 
-// Figurinhas que o bot pode mandar agora neste grupo (sem repetir na última hora).
-export function stickerOptions(chat) {
-  return listAliveStickers(chat).filter(s => Date.now() - s.last_sent > HOUR).slice(0, 12);
+const wordsOf = text => new Set(String(text || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w.length >= 4));
+
+// Figurinhas que o bot pode mandar agora neste grupo (sem repetir na última
+// hora). Primeiro as que têm a ver com o papo, depois as da conta do bot.
+export function stickerOptions(chat, talk = '', limit = 14) {
+  const talked = wordsOf(talk);
+  const score = s => [...wordsOf(s.description)].filter(w => talked.has(w)).length * 2 + (s.mine ? 1 : 0) + Math.random();
+  return [...listAliveStickers(ACCOUNT).map(s => ({ ...s, mine: true })), ...listAliveStickers(chat)]
+    .filter(s => Date.now() - s.last_sent > HOUR)
+    .map(s => ({ s, points: score(s) }))
+    .sort((a, b) => b.points - a.points)
+    .slice(0, limit)
+    .map(({ s }) => s);
+}
+
+export const countStickers = chat => ({ group: listAliveStickers(chat).length, account: listAliveStickers(ACCOUNT).length });
+
+// Aprende as figurinhas da conta aos poucos, para não gastar o limite da IA.
+const learning = new Map();
+const failed = new Set();
+let learner = null;
+export function learnAccountStickers(stickers) {
+  let added = 0;
+  for (const sticker of stickers) {
+    const hash = hashOf(sticker);
+    if (!hash || sticker.isLottie || failed.has(hash) || learning.has(hash) || findAliveSticker(hash)) continue;
+    learning.set(hash, sticker);
+    added += 1;
+  }
+  if (learning.size && !learner) {
+    learner = setInterval(learnNext, Number(process.env.TOGI_VIVO_APRENDER_MS || 60000));
+    learner.unref?.();
+  }
+  return added;
+}
+async function learnNext() {
+  const [hash, sticker] = learning.entries().next().value || [];
+  if (!hash) { clearInterval(learner); learner = null; return; }
+  // Deixa parte do limite do dia para as figurinhas que mandam no grupo.
+  if (used.day === new Date().toDateString() && used.count >= MAX_DAY * 0.6) return;
+  learning.delete(hash);
+  if (!await seeSticker(ACCOUNT, sticker)) failed.add(hash);
 }
 
 export async function sendAliveSticker(sock, chat, sticker, options) {
   let buffer;
   try { buffer = readFileSync(fileOf(sticker.hash)); } catch { return false; }
   await sock.sendMessage(chat, { sticker: buffer }, options);
-  markAliveStickerSent(chat, sticker.hash);
+  markAliveStickerSent(sticker.mine ? ACCOUNT : chat, sticker.hash);
   return true;
 }
 

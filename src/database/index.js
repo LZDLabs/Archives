@@ -114,6 +114,8 @@ const migrations = [
   'ALTER TABLE groups ADD COLUMN profanity_admins INTEGER NOT NULL DEFAULT 0',
   'CREATE TABLE IF NOT EXISTS alive_messages (id INTEGER PRIMARY KEY AUTOINCREMENT,chat TEXT NOT NULL,who TEXT NOT NULL,name TEXT NOT NULL,target TEXT NOT NULL DEFAULT \'\',text TEXT NOT NULL,at INTEGER NOT NULL)',
   'CREATE INDEX IF NOT EXISTS alive_messages_chat ON alive_messages(chat,id)',
+  "ALTER TABLE alive_messages ADD COLUMN mid TEXT NOT NULL DEFAULT ''",
+  "CREATE UNIQUE INDEX IF NOT EXISTS alive_messages_mid ON alive_messages(chat,mid) WHERE mid<>''",
   'CREATE TABLE IF NOT EXISTS alive_stickers (id INTEGER PRIMARY KEY AUTOINCREMENT,chat TEXT NOT NULL,hash TEXT NOT NULL,description TEXT NOT NULL,ok INTEGER NOT NULL DEFAULT 0,seen_at INTEGER NOT NULL,last_sent INTEGER NOT NULL DEFAULT 0,UNIQUE(chat,hash))',
   'CREATE TABLE IF NOT EXISTS security_strikes (group_jid TEXT NOT NULL,user_jid TEXT NOT NULL,kind TEXT NOT NULL,count INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL,PRIMARY KEY(group_jid,user_jid,kind))',
   'ALTER TABLE pets ADD COLUMN thirst INTEGER NOT NULL DEFAULT 100',
@@ -219,16 +221,19 @@ export function spendTokens(jid,amount){const cost=Math.max(0,Math.trunc(amount)
 // ===== Togi Vivo: memória da conversa e figurinhas =====
 export const ALIVE_KEEP = 400;
 const ALIVE_MAX_AGE = 3 * 24 * 60 * 60 * 1000;
+// Devolve 0 se a mensagem já estava guardada.
 export function saveAliveMessage(chat, m) {
-  const id = Number(db.prepare('INSERT INTO alive_messages(chat,who,name,target,text,at) VALUES(?,?,?,?,?,?)').run(chat, m.who, m.name, m.target || '', m.text, m.at).lastInsertRowid);
+  const saved = db.prepare('INSERT OR IGNORE INTO alive_messages(chat,who,name,target,text,at,mid) VALUES(?,?,?,?,?,?,?)').run(chat, m.who, m.name, m.target || '', m.text, m.at, m.mid || '');
+  if (!Number(saved.changes)) return 0;
+  const id = Number(saved.lastInsertRowid);
   if (id % 50 === 0) {
     db.prepare('DELETE FROM alive_messages WHERE at<?').run(Date.now() - ALIVE_MAX_AGE);
-    db.prepare('DELETE FROM alive_messages WHERE chat=? AND id NOT IN (SELECT id FROM alive_messages WHERE chat=? ORDER BY id DESC LIMIT ?)').run(chat, chat, ALIVE_KEEP);
+    db.prepare('DELETE FROM alive_messages WHERE chat=? AND id NOT IN (SELECT id FROM alive_messages WHERE chat=? ORDER BY at DESC,id DESC LIMIT ?)').run(chat, chat, ALIVE_KEEP);
   }
   return id;
 }
 export function updateAliveMessage(m) { db.prepare('UPDATE alive_messages SET text=?,target=? WHERE id=?').run(m.text, m.target || '', m.id); }
-export function loadAliveMessages(chat) { return db.prepare('SELECT id,who,name,target,text,at FROM alive_messages WHERE chat=? AND at>? ORDER BY id DESC LIMIT ?').all(chat, Date.now() - ALIVE_MAX_AGE, ALIVE_KEEP).reverse(); }
+export function loadAliveMessages(chat) { return db.prepare('SELECT id,who,name,target,text,at,mid FROM alive_messages WHERE chat=? AND at>? ORDER BY at DESC,id DESC LIMIT ?').all(chat, Date.now() - ALIVE_MAX_AGE, ALIVE_KEEP).reverse(); }
 export function clearAliveMessages(chat) { db.prepare('DELETE FROM alive_messages WHERE chat=?').run(chat); }
 export function findAliveSticker(hash) { return db.prepare('SELECT description,ok FROM alive_stickers WHERE hash=? LIMIT 1').get(hash); }
 const unusedHashes = hashes => hashes.filter(hash => !db.prepare('SELECT 1 FROM alive_stickers WHERE hash=? LIMIT 1').get(hash));

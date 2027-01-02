@@ -47,7 +47,7 @@ export function personalityPrompt() {
   const own = rules.filter(rule => !wantsSlang(rule)).map(rule => `- ${rule}`).join('\n').slice(0, MAX_CHARS);
   if (own) parts.push(`PERSONALIDADE (definida pelo dono do bot, tem prioridade sobre o estilo padrão):\n${own}`);
   const words = rules.some(wantsSlang) ? loadSlang().text : '';
-  if (words) parts.push(`GÍRIAS DO MOMENTO (só vocabulário, use quando encaixar):\n${words}`);
+  if (words) parts.push(`GÍRIAS DO MOMENTO (servem para você ENTENDER o que falam; usar é raro, no máximo uma a cada várias mensagens):\n${words}`);
   return parts.join('\n\n');
 }
 

@@ -4,6 +4,7 @@ import { existsSync, openSync, readSync, fstatSync } from 'node:fs';
 import sharp from 'sharp';
 import { testAIProvider, explainMistralError } from '../src/services/mistral-client.js';
 import { searchWeb } from '../src/services/ai-search.js';
+import { buildMessages } from '../src/services/togi-alive.js';
 import { look } from '../src/services/alive-stickers.js';
 import { getAIProviders } from '../src/services/togi-ai-config.js';
 
@@ -36,6 +37,21 @@ if (providers.length) {
   } catch (error) { console.log(`🖼️ Ver figurinhas: ❌ ${error.message}`); }
 }
 
+// Como cada modelo fala: serve para escolher o mais natural.
+const groq = providers.find(ai => ai.id === 'groq');
+if (groq) {
+  const LZ = '1@x';
+  const talk = [[LZ, 'LZ', 'Ladrão de figurinhas'], ['bot', 'Togi', 'peguei emprestado'], ['2@x', 'Ana', 'alguém viu meu carregador?'], [LZ, 'LZ', 'Você nem tem figurinha']]
+    .map(([who, name, text], i) => ({ who, name, text, target: who === 'bot' ? 'LZ' : who === LZ ? 'Togi' : '', at: Date.now() - (4 - i) * 30000 }));
+  console.log('🗣️ Jeito de falar (LZ disse: "Você nem tem figurinha"):');
+  for (const model of new Set([groq.visionModel, groq.model, groq.lightModel])) {
+    try {
+      const messages = buildMessages({ msgs: talk, topics: [] }, { kind: 'called', entries: [talk.at(-1)] }, 'Teste', []);
+      console.log(`  ${model}: ${(await testAIProvider({ ...groq, model }, { messages, temperature: 0.8, max_tokens: 300 })).replace(/\s+/g, ' ').slice(0, 250)}`);
+    } catch (error) { console.log(`  ${model}: ❌ ${error.message.replace(/org_\w+/g, 'org').slice(0, 200)}`); }
+  }
+}
+
 // Últimos erros reais da IA, para saber qual limite estourou.
 const LOG = '/var/log/togi-bot.log';
 if (existsSync(LOG)) {
@@ -43,8 +59,8 @@ if (existsSync(LOG)) {
   const size = fstatSync(fd).size;
   const buffer = Buffer.alloc(Math.min(size, 300000));
   readSync(fd, buffer, 0, buffer.length, size - buffer.length);
-  const errors = buffer.toString().split('\n').filter(l => /\[(IA|TOGI VIVO|PESQUISA)\]/.test(l)).slice(-8);
-  console.log(`📄 Últimos avisos da IA: ${errors.length ? '' : 'nenhum'}`);
+  const errors = buffer.toString().split('\n').filter(l => /\[(IA|TOGI VIVO|PESQUISA|FIGURINHAS)\]/.test(l)).slice(-12);
+  console.log(`📄 Últimos avisos da IA e das figurinhas: ${errors.length ? '' : 'nenhum'}`);
   for (const l of errors) console.log('  ' + l.replace(/org_\w+/g, 'org').slice(0, 260));
 }
 

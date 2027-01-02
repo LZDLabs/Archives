@@ -1,6 +1,8 @@
-import { getPermissionLevel } from '../../core/permissions.js';
+import { getPermissionLevel, isOwnerMessage } from '../../core/permissions.js';
 import { ensureGroup, getGroup, updateGroup } from '../../database/index.js';
 import { forgetChat, MODES, modeOf, parseNicks } from '../../services/togi-alive.js';
+import { ACCOUNT, countStickers, seeSticker } from '../../services/alive-stickers.js';
+import { unwrapMessageContent } from '../../utils/message.js';
 import { getAIProviders } from '../../services/togi-ai-config.js';
 
 const ON = ['on', 'ligar', 'ativar'];
@@ -36,7 +38,7 @@ export default {
         '🏷️ ADM cria apelidos: *.togivivo apelidos togizinho, robô*\n' +
         '🎚️ Quanto eu falo: *.togivivo modo quieto / normal / falante*\n' +
         '🔎 Peça "Togi, pesquisa..." que eu procuro na web.\n\n' +
-        '🔒 Guardo as mensagens por até 3 dias para lembrar do papo, e parte delas e as figurinhas vão para a IA (serviço externo).\n' +
+        '🔒 Leio e guardo as mensagens dos últimos 3 dias para lembrar do papo, e parte delas e as figurinhas vão para a IA (serviço externo).\n' +
         '🔴 Desligar: *.togivivo off*'
       );
     }
@@ -45,6 +47,16 @@ export default {
       updateGroup(chat, { togi_alive: 0 });
       forgetChat(chat);
       return reply('🔴 *Togi Vivo desligado.* Apaguei as mensagens e figurinhas que eu tinha guardado.');
+    }
+
+    // Dono ensina uma figurinha que vale em todos os grupos.
+    if (['fig', 'figurinha'].includes(sub)) {
+      if (!isOwnerMessage(message, sender)) return reply('❌ Só o dono do bot pode me dar figurinhas.');
+      const context = Object.values(unwrapMessageContent(message) || {}).find(part => part?.contextInfo)?.contextInfo;
+      const sticker = unwrapMessageContent({ message: context?.quotedMessage })?.stickerMessage;
+      if (!sticker) return reply('🖼️ Responda uma figurinha com *.togivivo fig*.');
+      const seen = await seeSticker(ACCOUNT, sticker);
+      return reply(seen ? `🖼️ Guardei. Vi isto: ${seen}` : '❌ Não consegui ver essa figurinha agora (limite da IA ou arquivo expirado). Tente daqui a pouco.');
     }
 
     if (sub === 'modo') {
@@ -65,13 +77,16 @@ export default {
 
     const group = getGroup(chat);
     const nicks = parseNicks(group?.togi_alive_nicks);
+    const figs = countStickers(chat);
     return reply(
       `🤖 *TOGI VIVO:* ${Number(group?.togi_alive || 0) ? 'LIGADO 🟢' : 'DESLIGADO 🔴'}\n` +
       `🎚️ Modo: *${modeOf(group)}* (${MODE_TEXT[modeOf(group)]})\n` +
-      `🏷️ Apelidos: *${['togi', ...nicks].join(', ')}*\n\n` +
+      `🏷️ Apelidos: *${['togi', ...nicks].join(', ')}*\n` +
+      `🖼️ Figurinhas: *${figs.account}* da minha conta e *${figs.group}* deste grupo\n\n` +
       '*.togivivo on* / *off*\n' +
       '*.togivivo modo quieto / normal / falante*\n' +
-      '*.togivivo apelidos nome1, nome2*'
+      '*.togivivo apelidos nome1, nome2*\n' +
+      '*.togivivo fig* (dono, respondendo uma figurinha)'
     );
   }
 };

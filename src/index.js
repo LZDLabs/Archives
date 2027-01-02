@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import config from './config.js';
 import { loadCommands } from './core/command-loader.js';
 import { ensureUser, ensureGroup, isGroupMuted, isSoAdmEnabled, updateGroup, clearExpiredMutes, clearAllSoAdm, clearAllGroupMutes, getScheduledGroups } from './database/index.js';
-import { getText, getSender, getName } from './utils/message.js';
+import { getText, getSender, getName, unwrapMessageContent } from './utils/message.js';
 import { askTogi, isTogiActive } from './services/togi-ai.js';
 import { explainMistralError } from './services/mistral-client.js';
 import { getAfk, clearAfk } from './services/afk-store.js';
@@ -15,8 +15,10 @@ import { getPermissionLevel, isOwnerMessage } from './core/permissions.js';
 import { scheduleSupabaseSync } from './services/supabase-persistence.js';
 import { hasFpsGame, handleFpsInput } from './services/fps/session.js';
 import { observeGroupMessage } from './services/sds-ai.js';
-import { observeAlive, startAliveTopics } from './services/togi-alive.js';
-import { queueSendsPerChat } from './utils/send-queue.js';
+import { observeAlive, recordOld, startAliveTopics } from './services/togi-alive.js';
+import { learnRecentStickers, syncFavoriteStickers } from './services/account-sync.js';
+import { learnAccountStickers } from './services/alive-stickers.js';
+import { queueSendsPerChat, wasSentByBot } from './utils/send-queue.js';
 import { startYtDlpAutoUpdate } from './services/music/ytdlp-update.js';
 import { requestPairingCodeChecked, explainPairingRefusal } from './services/pairing-code.js';
 
@@ -64,6 +66,16 @@ function isSelfMessage(message, sock, pairingPhone) { if (message?.key?.fromMe) 
 // Mensagem atrasada (chegou de uma vez depois de uma queda): não vira aviso de
 // briga nem conversa do Togi Vivo fora de hora.
 function isOldMessage(message) { const at = Number(message?.messageTimestamp || 0) * 1000; return at > 0 && Date.now() - at > 90000; }
+const ON_DEMAND = 6; // histórico que o próprio bot pediu (Togi Vivo)
+const HISTORY_ON_PAIRING = [0, 3];
+// Figurinhas da conta do bot: as que mandam pelo celular dela e as recentes.
+function learnFromOwnMessage(message) {
+  if (!message?.key?.fromMe || wasSentByBot(message.key.id)) return;
+  const content = unwrapMessageContent(message);
+  if (content?.stickerMessage) learnAccountStickers([content.stickerMessage]);
+  const history = content?.protocolMessage?.historySyncNotification;
+  if (history && HISTORY_ON_PAIRING.includes(history.syncType ?? 0)) void learnRecentStickers(history);
+}
 async function withTimeout(promise, timeoutMs, label) { let timer; try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${label} excedeu ${timeoutMs}ms`)), timeoutMs); timer.unref?.(); })]); } finally { clearTimeout(timer); } }
 async function reactToCommand(sock, message, command) { const emoji = getCommandReaction(command); if (!emoji) return; try { await withTimeout(sock.sendMessage(message.key.remoteJid, { react: { text: emoji, key: message.key } }), 10000, 'Reação'); } catch (error) { logger.debug({ err: error }, 'Não foi possível reagir ao comando.'); } }
 function getMentionedJids(message) { const context = message?.message?.extendedTextMessage?.contextInfo || message?.message?.imageMessage?.contextInfo || message?.message?.videoMessage?.contextInfo || message?.message?.documentMessage?.contextInfo; return Array.isArray(context?.mentionedJid) ? context.mentionedJid : []; }
@@ -238,7 +250,7 @@ async function startBot() {
   }
   const mySerial = ++socketSerial;
   // qrTimeout 60s: cada código de pareamento vale ~5 min (antes ~1-2 min).
-  const sock = makeWASocket({ version, auth: state, logger, printQRInTerminal: false, qrTimeout: 60000, browser: botBrowser(), markOnlineOnConnect: false, emitOwnEvents: false, syncFullHistory: false, keepAliveIntervalMs: 20000, connectTimeoutMs: 30000, defaultQueryTimeoutMs: 60000, retryRequestDelayMs: 250, maxMsgRetryCount: 3, shouldSyncHistoryMessage: () => false, getMessage: async key => messageCache.get(key.id)?.message || undefined });
+  const sock = makeWASocket({ version, auth: state, logger, printQRInTerminal: false, qrTimeout: 60000, browser: botBrowser(), markOnlineOnConnect: false, emitOwnEvents: false, syncFullHistory: false, keepAliveIntervalMs: 20000, connectTimeoutMs: 30000, defaultQueryTimeoutMs: 60000, retryRequestDelayMs: 250, maxMsgRetryCount: 3, shouldSyncHistoryMessage: item => item?.syncType === ON_DEMAND, getMessage: async key => messageCache.get(key.id)?.message || undefined });
   activeSock = sock;
   sock.ev.on('creds.update', saveCreds);
   queueSendsPerChat(sock);
@@ -304,7 +316,7 @@ async function startBot() {
     } else if (!state.creds.registered && pairingPhone && !pairingRequested && !connectionClosed && qr) {
       void requestPairingIfNeeded();
     }
-    if (connection === 'open') { reconnectAttempts = 0; unpairedCodes = 0; logInfo('🟢 TOGI CONECTADO', [`🤖 ${config.bot.name}`, `📦 ${commands.size} comandos disponíveis`]); if (!scheduleTimer) { scheduleTimer = setInterval(() => processGroupSchedules(sock), 60000); scheduleTimer.unref?.(); processGroupSchedules(sock).catch(() => {}); } }
+    if (connection === 'open') { setTimeout(() => { if (activeSock === sock) syncFavoriteStickers(sock, state.keys).catch(error => console.log('[FIGURINHAS] erro:', error?.message || error)); }, 30000).unref?.(); reconnectAttempts = 0; unpairedCodes = 0; logInfo('🟢 TOGI CONECTADO', [`🤖 ${config.bot.name}`, `📦 ${commands.size} comandos disponíveis`]); if (!scheduleTimer) { scheduleTimer = setInterval(() => processGroupSchedules(sock), 60000); scheduleTimer.unref?.(); processGroupSchedules(sock).catch(() => {}); } }
     if (connection === 'close') {
       connectionClosed = true;
       if (scheduleTimer) { clearInterval(scheduleTimer); scheduleTimer = null; }
@@ -369,10 +381,12 @@ async function startBot() {
   });
   if (!state.creds.registered && !pairingPhone) console.log('⚠️ PAIRING_PHONE não configurado.'); else if (state.creds.registered) console.log('🔑 Sessão existente encontrada.');
   sock.ev.on('group-participants.update', async update => { try { await sendCommunityEvent(sock, update); } catch (error) { console.log('⚠️ Erro no Community Manager:', error?.message || 'erro desconhecido'); } });
+  sock.ev.on('messaging-history.set', ({ messages }) => { try { recordOld(sock, messages, { more: true }); } catch (error) { console.log('[TOGI VIVO] erro no histórico:', error?.message || error); } });
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
     // 'append' = mensagens antigas/sincronizadas na reconexão. Processá-las
     // executava comandos antigos de novo (ex.: pagamentos e punições repetidos).
-    if (type !== 'notify') return;
+    for (const message of messages || []) { try { learnFromOwnMessage(message); } catch {} }
+    if (type !== 'notify') { try { recordOld(sock, messages); } catch (error) { console.log('[TOGI VIVO] erro no histórico:', error?.message || error); } return; }
     for (const message of messages || []) {
       if (!message?.message) continue;
       messageCache.set(message.key.id, message);
@@ -402,6 +416,7 @@ async function startBot() {
       // Togi FPS: com partida aberta, os números dos botões (ex.: 225) controlam o jogo sem prefixo.
       if (!text.startsWith(config.bot.prefix) && hasFpsGame(chat, effectiveSender)) { try { if (await handleFpsInput({ sock, chat, sender: effectiveSender, message, text, prefix: config.bot.prefix })) continue; } catch (error) { logError('❌ ERRO NO TOGI FPS', [`👥 Grupo: ${displayChat(chat, isGroup)}`, `💥 ${error?.message || 'Erro desconhecido'}`]); continue; } }
       if (text && !text.startsWith(config.bot.prefix) && isTogiActive(chat, effectiveSender)) { if (isGroup && !isOldMessage(message)) observeAlive({ sock, chat, message, sender: effectiveSender, text, userName, recordOnly: true }).catch(() => {}); try { const answer = await askTogi(chat, effectiveSender, text, userName); if (answer) await reply(answer); } catch (error) { logError('❌ ERRO NA TOGI AI', [`👤 Usuário: ${userName || displayJid(effectiveSender)}`, `👥 Grupo: ${displayChat(chat, isGroup)}`, `💥 ${error?.message || 'Erro desconhecido'}`]); if (error?.name !== 'AbortError') await reply(`❌ A Togi AI não conseguiu responder agora: ${explainMistralError(error)}`); } continue; }
+      if (isGroup && isOldMessage(message)) { try { recordOld(sock, [message]); } catch {} }
       // Togi Vivo: acompanha a conversa e responde em segundo plano quando é chamado.
       if (!text.startsWith(config.bot.prefix)) { if (isGroup && !isOldMessage(message)) observeAlive({ sock, chat, message, sender: effectiveSender, text, userName }).catch(error => console.log('[TOGI VIVO] erro:', error?.message || error)); continue; }
       const body = text.slice(config.bot.prefix.length).trim(); if (!body) continue;

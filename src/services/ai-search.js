@@ -53,9 +53,9 @@ export async function searchWeb(query) {
 const HOW_TO = 'PESQUISA NA WEB: você consegue pesquisar. Se a resposta depender de algo atual ou que você não tem certeza (notícia, jogo, placar, preço, lançamento, pessoa famosa, data), ou se pedirem para pesquisar, responda SOMENTE com: PESQUISAR: <o que buscar, com o assunto completo>. Nunca diga que não consegue pesquisar. Para conversa normal, responda direto.';
 
 // body.messages precisa começar com a mensagem de sistema.
-export async function chatWithSearch(body, { question = '', timeoutMs = 30000, label = 'IA' } = {}) {
+export async function chatWithSearch(body, { question = '', timeoutMs = 30000, label = 'IA', casual = false } = {}) {
   const [system, ...rest] = body.messages;
-  const ask = (extra, tail = []) => mistralChat({ ...body, messages: [{ ...system, content: `${system.content}\n\n${extra}` }, ...rest, ...tail] }, { timeoutMs, label });
+  const ask = (extra, tail = []) => mistralChat({ ...body, messages: [{ ...system, content: `${system.content}\n\n${extra}` }, ...rest, ...tail] }, { timeoutMs, label, casual });
 
   let query = '';
   // Com assunto claro na própria frase, economiza uma chamada.

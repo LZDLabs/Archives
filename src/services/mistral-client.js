@@ -129,9 +129,10 @@ async function tryProvider(ai, body, timeoutMs, label, model, once = false, sear
 
 // body: { messages, temperature, max_tokens, response_format, ... }
 // light: usa o modelo leve (o SDS usa, para gastar menos do limite grátis).
+// casual: conversa do grupo; na Groq começa pelo modelo que fala mais natural.
 // vision: a mensagem tem imagem; usa só modelos que enxergam.
 // search: pesquisa na web antes de responder (só a Groq tem).
-export function mistralChat(body, { timeoutMs = 30000, label = 'IA', light = false, search = false, vision = false } = {}) {
+export function mistralChat(body, { timeoutMs = 30000, label = 'IA', light = false, search = false, vision = false, casual = false } = {}) {
   const lane = vision ? 'vision' : light ? 'sds' : 'chat';
   const job = chains[lane].then(async () => {
     const all = getAIProviders();
@@ -139,7 +140,7 @@ export function mistralChat(body, { timeoutMs = 30000, label = 'IA', light = fal
     // Cada IA entra com o modelo pedido e, de reserva, o outro modelo dela.
     const options = all
       .filter(ai => !search || (ai.id === 'groq' && ai.model.startsWith('openai/gpt-oss')))
-      .flatMap(ai => (vision ? [ai.visionModel].filter(Boolean) : [...new Set(light || search ? [ai.lightModel, ai.model] : [ai.model, ai.lightModel, ai.visionModel].filter(Boolean))]).map(model => ({ ai, model, key: `${ai.id}:${model}` })));
+      .flatMap(ai => (vision ? [ai.visionModel].filter(Boolean) : [...new Set(light || search ? [ai.lightModel, ai.model] : (casual && ai.id === 'groq' ? [ai.visionModel, ai.model, ai.lightModel] : [ai.model, ai.lightModel, ai.visionModel]).filter(Boolean))]).map(model => ({ ai, model, key: `${ai.id}:${model}` })));
     if (!options.length && vision) throw new MistralError('Nenhuma IA com chave enxerga imagem.', { kind: 'sem-visao', ai: getAIProvider() });
     if (!options.length) throw new MistralError('Pesquisa na web precisa da GROQ_API_KEY.', { kind: 'sem-pesquisa', ai: getAIProvider() });
     const until = option => cooldown.get(option.key) || 0;
@@ -191,6 +192,6 @@ export function mistralChat(body, { timeoutMs = 30000, label = 'IA', light = fal
 }
 
 // Testa uma IA específica, sem trocar para a reserva (usado no diagnóstico).
-export function testAIProvider(ai) {
-  return tryProvider(ai, { messages: [{ role: 'user', content: 'Responda só: ok' }], max_tokens: 20 }, 30000, 'diagnóstico', ai.model);
+export function testAIProvider(ai, body = { messages: [{ role: 'user', content: 'Responda só: ok' }], max_tokens: 20 }) {
+  return tryProvider(ai, body, 30000, 'diagnóstico', ai.model);
 }

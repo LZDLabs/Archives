@@ -1,5 +1,6 @@
 // Diagnóstico rápido: node scripts/diagnostico.mjs
 import 'dotenv/config';
+import { existsSync, openSync, readSync, fstatSync } from 'node:fs';
 import sharp from 'sharp';
 import { testAIProvider, explainMistralError } from '../src/services/mistral-client.js';
 import { searchWeb } from '../src/services/ai-search.js';
@@ -33,6 +34,18 @@ if (providers.length) {
     const seen = await look(red);
     console.log(`🖼️ Ver figurinhas: ${/vermelh/i.test(seen.description) ? '✅' : '⚠️ respondeu, mas não acertou o vermelho:'} ${seen.description}`);
   } catch (error) { console.log(`🖼️ Ver figurinhas: ❌ ${error.message}`); }
+}
+
+// Últimos erros reais da IA, para saber qual limite estourou.
+const LOG = '/var/log/togi-bot.log';
+if (existsSync(LOG)) {
+  const fd = openSync(LOG, 'r');
+  const size = fstatSync(fd).size;
+  const buffer = Buffer.alloc(Math.min(size, 300000));
+  readSync(fd, buffer, 0, buffer.length, size - buffer.length);
+  const errors = buffer.toString().split('\n').filter(l => /\[(IA|TOGI VIVO|PESQUISA)\]/.test(l)).slice(-8);
+  console.log(`📄 Últimos avisos da IA: ${errors.length ? '' : 'nenhum'}`);
+  for (const l of errors) console.log('  ' + l.replace(/org_\w+/g, 'org').slice(0, 260));
 }
 
 line();

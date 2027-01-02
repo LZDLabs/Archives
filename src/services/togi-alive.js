@@ -145,7 +145,7 @@ const STOP = new Set(['togi', 'mano', 'esse', 'essa', 'isso', 'aqui', 'houve', '
 // Escolhe o que mostrar para a IA. Normal: o final da conversa. Pergunta sobre
 // o passado: primeiro os trechos do assunto (com as mensagens em volta).
 export function pickHistory(msgs, query) {
-  const limit = query ? 9000 : 3500;
+  const limit = query ? 6000 : 2200; // a Groq grátis só aceita 8 mil tokens por minuto
   const chosen = new Set();
   let size = 0;
   const add = i => {
@@ -155,7 +155,7 @@ export function pickHistory(msgs, query) {
     size += cost; chosen.add(i);
     return true;
   };
-  for (let i = msgs.length - 1; i >= Math.max(0, msgs.length - (query ? 12 : 30)); i--) if (!add(i)) break;
+  for (let i = msgs.length - 1; i >= Math.max(0, msgs.length - (query ? 12 : 20)); i--) if (!add(i)) break;
   if (query) {
     const q = normalizeCall(query);
     const words = [...new Set(q.split(' ').filter(w => w.length >= 4 && !STOP.has(w)))];
@@ -275,7 +275,7 @@ async function think(sock, chat, st, item) {
 
   const stickers = Date.now() - st.lastSticker > STICKER_GAP_MS ? stickerOptions(chat) : [];
   const messages = buildMessages(st, item, getGroup(chat)?.subject, stickers);
-  const body = { messages, temperature: 0.8, max_tokens: 500, reasoning_effort: called ? 'medium' : 'low' };
+  const body = { messages, temperature: 0.8, max_tokens: 300, reasoning_effort: item.recall ? 'medium' : 'low' };
   let raw;
   if (called) {
     raw = await chatWithSearch(body, { question: item.recall ? '' : item.entries.map(e => e.text).join(' '), label: 'Togi Vivo' });

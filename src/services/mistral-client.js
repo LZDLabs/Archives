@@ -9,6 +9,8 @@ import { getAIProvider, getAIProviders } from './togi-ai-config.js';
 const MIN_GAP_MS = Number(process.env.MISTRAL_MIN_GAP_MS || 1200);
 const MAX_ATTEMPTS = 3;
 const cooldown = new Map(); // IA:modelo -> até quando não usar
+const failures = new Map(); // IA:modelo -> último erro, enquanto descansa
+const MAX_WAIT_MS = 25000;  // limite por minuto: espera até isso antes de desistir
 const chains = { chat: Promise.resolve(), sds: Promise.resolve(), vision: Promise.resolve() }; // o SDS não espera a conversa
 let lastAt = 0;
 
@@ -48,7 +50,7 @@ async function requestOnce(ai, body, timeoutMs, model, search) {
   // Os gpt-oss da Groq também "pensam" e isso conta no limite de tokens.
   if (ai.id === 'groq' && model.startsWith('openai/gpt-oss')) {
     payload.reasoning_effort ||= 'low';
-    if (payload.max_tokens) payload.max_tokens += search || payload.reasoning_effort !== 'low' ? 2000 : 700;
+    if (payload.max_tokens) payload.max_tokens += search || payload.reasoning_effort !== 'low' ? (search ? 2000 : 1200) : 700;
   } else if (ai.id === 'groq' && model.startsWith('qwen/')) {
     payload.reasoning_effort = 'none';
   } else {
@@ -137,7 +139,7 @@ export function mistralChat(body, { timeoutMs = 30000, label = 'IA', light = fal
     // Cada IA entra com o modelo pedido e, de reserva, o outro modelo dela.
     const options = all
       .filter(ai => !search || (ai.id === 'groq' && ai.model.startsWith('openai/gpt-oss')))
-      .flatMap(ai => (vision ? [ai.visionModel].filter(Boolean) : [...new Set(light || search ? [ai.lightModel, ai.model] : [ai.model, ai.lightModel])]).map(model => ({ ai, model, key: `${ai.id}:${model}` })));
+      .flatMap(ai => (vision ? [ai.visionModel].filter(Boolean) : [...new Set(light || search ? [ai.lightModel, ai.model] : [ai.model, ai.lightModel, ai.visionModel].filter(Boolean))]).map(model => ({ ai, model, key: `${ai.id}:${model}` })));
     if (!options.length && vision) throw new MistralError('Nenhuma IA com chave enxerga imagem.', { kind: 'sem-visao', ai: getAIProvider() });
     if (!options.length) throw new MistralError('Pesquisa na web precisa da GROQ_API_KEY.', { kind: 'sem-pesquisa', ai: getAIProvider() });
     const until = option => cooldown.get(option.key) || 0;
@@ -145,19 +147,21 @@ export function mistralChat(body, { timeoutMs = 30000, label = 'IA', light = fal
     const ready = options.filter(option => until(option) <= now);
     const queue = ready.length ? ready : options.sort((a, b) => until(a) - until(b)).slice(0, 1);
 
-    let lastError;
     const skip = new Set(); // IA com a chave recusada: não adianta tentar o outro modelo
     for (const option of queue) {
       const { ai, model, key } = option;
       if (skip.has(ai.id)) continue;
       try {
-        return await tryProvider(ai, body, timeoutMs, label, model, search || vision, search);
+        const answer = await tryProvider(ai, body, timeoutMs, label, model, search || vision, search);
+        failures.delete(key);
+        return answer;
       } catch (error) {
-        lastError = error;
-        if (!['limite', 'plano', 'chave', 'modelo'].includes(error?.kind)) break;
+        failures.set(key, error);
+        if (!['limite', 'plano', 'chave', 'modelo', 'servidor'].includes(error?.kind)) throw error;
+        if (error.kind === 'servidor') { console.log(`[IA] ${label}: ${model}: ${error.message}`); continue; }
         // Limite estourado só na pesquisa não tira o modelo da conversa normal.
         if (search && error.kind === 'limite') { console.log(`[IA] ${label}: ${model}: ${error.message}`); continue; }
-        const rest = error.kind === 'limite' ? Math.min(Math.max(error.wait || 0, 60000), 3600000) : 600000;
+        const rest = error.kind === 'limite' ? Math.min(error.wait ? error.wait + 1000 : 60000, 3600000) : 600000;
         cooldown.set(key, Date.now() + rest);
         if (['plano', 'chave'].includes(error.kind)) {
           skip.add(ai.id);
@@ -166,7 +170,21 @@ export function mistralChat(body, { timeoutMs = 30000, label = 'IA', light = fal
         console.log(`[IA] ${label}: ${model}: ${error.message}`);
       }
     }
-    throw lastError;
+    // Só falta o limite por minuto voltar: espera e tenta mais uma vez.
+    const limited = option => failures.get(option.key)?.kind === 'limite';
+    if (lane === 'chat' && !search) {
+      const next = options.filter(limited).sort((a, b) => until(a) - until(b))[0];
+      const wait = next ? until(next) - Date.now() : Infinity;
+      if (wait <= MAX_WAIT_MS) {
+        console.log(`[IA] ${label}: tudo no limite, esperando ${Math.max(0, Math.ceil(wait / 1000))}s`);
+        if (wait > 0) await sleep(wait);
+        try { return await tryProvider(next.ai, body, timeoutMs, label, next.model, true, false); }
+        catch (error) { failures.set(next.key, error); }
+      }
+    }
+    // Mostra o erro da IA principal, e não o de uma reserva sem plano.
+    const errors = options.map(option => failures.get(option.key)).filter(Boolean);
+    throw errors.find(error => !['plano', 'chave'].includes(error.kind)) || errors[0];
   });
   chains[lane] = job.catch(() => {});
   return job;

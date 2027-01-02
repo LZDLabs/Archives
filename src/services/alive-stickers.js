@@ -91,7 +91,7 @@ export async function seeSticker(chat, sticker) {
 
 // Figurinhas que o bot pode mandar agora neste grupo (sem repetir na última hora).
 export function stickerOptions(chat) {
-  return listAliveStickers(chat).filter(s => Date.now() - s.last_sent > HOUR).slice(0, 30);
+  return listAliveStickers(chat).filter(s => Date.now() - s.last_sent > HOUR).slice(0, 12);
 }
 
 export async function sendAliveSticker(sock, chat, sticker, options) {
